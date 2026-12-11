@@ -1,0 +1,27 @@
+# 用户级 systemd 单元（无需 sudo）：
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/dotd.user.service ~/.config/systemd/user/dotd.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now dotd
+#
+# 需要 `loginctl enable-linger $USER` 才能在退出登录后继续运行（多数发行版默认关闭）。
+# 密钥放在服务自己的目录里（0600），用户级服务无法使用 systemd 的 LoadCredential。
+
+[Unit]
+Description=GDUT Helper Dot (Quote/0) card service
+Documentation=https://github.com/sseaan/GDUT-Helper/tree/main/server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/gdutdot
+ExecStart=%h/gdutdot/dotd -config %h/gdutdot/config.yaml run
+Restart=always
+RestartSec=30s
+TimeoutStopSec=15s
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target
