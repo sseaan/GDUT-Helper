@@ -1,0 +1,70 @@
+# dotd 配置示例
+#
+# 复制为 config.yaml 后按需修改：
+#   cp config.example.yaml config.yaml && chmod 600 config.yaml
+#
+# 密钥可以只放在环境变量或 0600 文件里，避免进配置仓库：
+#   GDUT_USERNAME / GDUT_PASSWORD / DOT_DEVICE_ID / DOT_API_KEY
+
+# 设备时区。卡片上的日期、周次、倒计时都按它计算。
+timezone: Asia/Shanghai
+
+jxfw:
+  # 教务账号（学号）。也可用 GDUT_USERNAME。
+  username: "3124000000"
+  # 密码建议用 password_file 或 GDUT_PASSWORD，不要明文写在这里。
+  password: ""
+  password_file: "./secrets/jxfw.pass"
+  # 学期代码 YYYY01 / YYYY02；留空按日期自动推算。
+  term: ""
+  # 第 1 周日期读取失败时的兜底（yyyy-mm-dd，周一）。
+  start_date: ""
+  # 课表缓存有效期（小时）。到期才重新登录教务。
+  refresh_hours: 6
+
+dot:
+  base_url: "https://dot.mindreset.tech"
+  # Quote/0 设备序列号，可用 `dotd devices` 查询。
+  device_id: "QT0-XXXXXXXX"
+  # 个人 API 密钥（Dot App → 更多 → API 密钥），建议放文件。
+  api_key: ""
+  api_key_file: "./secrets/dot.key"
+  # loop：立即生效并参与轮换；fixed：只在固定排程内显示。
+  task_type: "loop"
+  # 指定要更新的那条画板内容；留空表示列表里的第一条画板 API。
+  task_key: ""
+  # 设备任务列表里显示的名字。
+  task_alias: "工大助手"
+  # 推送到在线设备时是否立刻刷新（仅 loop 有效）。
+  refresh_now: true
+  # 屏幕边框：0 白，1 黑。
+  border: 0
+  # 失败重试次数（401/404 不重试）。
+  max_attempts: 3
+
+card:
+  # 左侧最多显示几节课，其余折成「另 N 门」。
+  max_courses: 3
+  # 左下角是否显示「更新 HH:MM」。
+  show_update: true
+  # 字体：hybrid（默认，标题用粗黑、其余点阵）| pixel（全点阵）| sans（全描边）
+  # 1-bit 屏上描边字体在 10-12px 会糊，点阵字体最锐利。
+  font: hybrid
+
+schedule:
+  # 每天推送的时刻（设备本地时间）。
+  times: ["07:00", "17:00"]
+  # 常驻进程启动时，如果今天已经过了某个时刻且没推过，是否立刻补推。
+  catch_up: true
+
+holidays:
+  # 法定节假日/自定义假期表；寒暑假由下面的开关自动推算。
+  file: "holidays.yaml"
+  # 寒暑假起点按「学期最后一个安排」推算（最后一场考试结束日，或最后一次课）。
+  derive: true
+
+state:
+  # 缓存课表与推送状态都放这里，注意该目录要可写。
+  dir: "state"
+  cache: "cache.json"
+  file: "state.json"
