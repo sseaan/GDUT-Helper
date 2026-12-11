@@ -1,0 +1,38 @@
+[Unit]
+Description=GDUT Helper Dot (Quote/0) card service
+Documentation=https://github.com/sseaan/GDUT-Helper/tree/main/server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dotd
+Group=dotd
+WorkingDirectory=/opt/gdutdot
+
+# 密钥通过 systemd 凭据挂载，不出现在 ps 或配置文件里。
+# 配置中引用：
+#   jxfw.password_file: "/run/credentials/dotd.service/jxfw.pass"
+#   dot.api_key_file:   "/run/credentials/dotd.service/dot.key"
+LoadCredential=jxfw.pass:/etc/dotd/jxfw.pass
+LoadCredential=dot.key:/etc/dotd/dot.key
+
+ExecStart=/opt/gdutdot/dotd -config /opt/gdutdot/config.yaml run
+Restart=always
+RestartSec=30s
+TimeoutStopSec=15s
+
+# 只需要出站网络与自己的状态目录。
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+ReadWritePaths=/opt/gdutdot/state
+
+[Install]
+WantedBy=multi-user.target
