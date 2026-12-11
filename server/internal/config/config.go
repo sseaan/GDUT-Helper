@@ -25,6 +25,14 @@ type Config struct {
 	Schedule ScheduleConfig `yaml:"schedule"`
 	Holidays HolidaysConfig `yaml:"holidays"`
 	State    StateConfig    `yaml:"state"`
+	Network  NetworkConfig  `yaml:"network"`
+}
+
+// NetworkConfig controls outbound HTTP.
+type NetworkConfig struct {
+	// Proxy is an explicit proxy URL. Empty means a direct connection,
+	// ignoring HTTP(S)_PROXY from the environment.
+	Proxy string `yaml:"proxy"`
 }
 
 // JxfwConfig controls the jxfw login and sync.

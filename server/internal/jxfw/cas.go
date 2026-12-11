@@ -22,6 +22,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/sseaan/GDUT-Helper/server/internal/netx"
 )
 
 const (
@@ -68,15 +70,19 @@ type response struct {
 }
 
 // Login authenticates and returns a session bound to a cookie jar.
-func Login(ctx context.Context, username, password string) (*Session, error) {
+//
+// proxy is applied explicitly; an empty value means a direct connection even
+// when HTTP(S)_PROXY is set in the environment.
+func Login(ctx context.Context, username, password, proxy string) (*Session, error) {
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		return nil, failf(KindProtocol, "初始化 Cookie 失败: %v", err)
 	}
 	session := &Session{
 		client: &http.Client{
-			Timeout: httpTimeout,
-			Jar:     jar,
+			Timeout:   httpTimeout,
+			Transport: netx.Transport(proxy),
+			Jar:       jar,
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 				// The ticket flow is followed by hand so every hop can be logged
 				// and classified; auto-redirect would hide the failure page.

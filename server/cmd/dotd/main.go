@@ -271,7 +271,7 @@ func devicesCommand(args []string, configPath string, logger *slog.Logger) error
 	if cfg.Dot.APIKey == "" {
 		return errors.New("缺少 Dot API 密钥（dot.api_key / dot.api_key_file / DOT_API_KEY）")
 	}
-	client := dot.New(cfg.Dot.BaseURL, cfg.Dot.APIKey)
+	client := dot.New(cfg.Dot.BaseURL, cfg.Dot.APIKey, cfg.Network.Proxy)
 	devices, err := client.Devices(context.Background())
 	if err != nil {
 		return err
@@ -342,7 +342,7 @@ func debugLoginCommand(args []string, configPath string, logger *slog.Logger) er
 		return err
 	}
 	ctx := context.Background()
-	session, loginErr := jxfw.Login(ctx, cfg.Jxfw.Username, cfg.Jxfw.Password)
+	session, loginErr := jxfw.Login(ctx, cfg.Jxfw.Username, cfg.Jxfw.Password, cfg.Network.Proxy)
 	if session != nil {
 		for _, step := range session.LoginTrace() {
 			fmt.Println(" ", step)

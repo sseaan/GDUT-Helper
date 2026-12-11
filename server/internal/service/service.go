@@ -79,7 +79,7 @@ func (s *Service) EnsureSnapshot(ctx context.Context, force bool) (*model.Snapsh
 		return cached, false, err
 	}
 	s.log.Info("开始同步教务数据", "user", s.cfg.Jxfw.Username)
-	session, err := jxfw.Login(ctx, s.cfg.Jxfw.Username, s.cfg.Jxfw.Password)
+	session, err := jxfw.Login(ctx, s.cfg.Jxfw.Username, s.cfg.Jxfw.Password, s.cfg.Network.Proxy)
 	if err != nil {
 		return cached, false, err
 	}
@@ -203,7 +203,7 @@ func (s *Service) Push(ctx context.Context, at time.Time, opts PushOptions) (*Pu
 }
 
 func (s *Service) pushWithRetry(ctx context.Context, payload *canvas.Payload) (string, error) {
-	client := dot.New(s.cfg.Dot.BaseURL, s.cfg.Dot.APIKey)
+	client := dot.New(s.cfg.Dot.BaseURL, s.cfg.Dot.APIKey, s.cfg.Network.Proxy)
 	attempts := s.cfg.Dot.MaxAttempts
 	var lastErr error
 	for attempt := 1; attempt <= attempts; attempt++ {

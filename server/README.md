@@ -126,6 +126,27 @@ dot:
   api_key_file: "/run/credentials/dotd.service/dot.key"
 ```
 
+### 无 sudo 的用户级部署（已验证：树莓派 Debian 13 / aarch64）
+
+如果机器上已经开了 `loginctl enable-linger $USER`，可以用用户级 systemd，全程不需要 sudo：
+
+```bash
+make build-arm64 && scp bin/dotd-linux-arm64 pi:~/gdutdot/dotd
+# 远端
+mkdir -p ~/gdutdot/{state,secrets} ~/.config/systemd/user
+cp deploy/dotd.user.service ~/.config/systemd/user/dotd.service
+printf '%s' '教务密码' > ~/gdutdot/secrets/jxfw.pass
+printf '%s' 'Dot 密钥' > ~/gdutdot/secrets/dot.key
+chmod 600 ~/gdutdot/secrets/*
+chmod 700 ~/gdutdot/secrets
+~/.local/bin/dotd -config ~/gdutdot/config.yaml sync   # 先手动验一次登录
+systemctl --user daemon-reload
+systemctl --user enable --now dotd
+systemctl --user status dotd
+```
+
+配置里的 `password_file` / `api_key_file` 用绝对路径。没有 linger 时服务只在你登录期间运行。
+
 ### VPS（Docker）
 
 ```bash
@@ -140,6 +161,9 @@ docker run -d --name dotd --restart=always \
 
 镜像基于 `distroless/static`，时区数据编译进二进制（`time/tzdata`），容器里不需要额外安装。
 只需要出站 443（`dot.mindreset.tech`、`jxfw.gdut.edu.cn`、`authserver.gdut.edu.cn`），不需要开放任何端口。
+
+> 服务**不读** `HTTP(S)_PROXY` 环境变量，默认直连。家里跑着 Clash/VPN 时，环境代理会让教务请求
+> 从境外出口回来，被学校 WAF 判成 `403`；需要代理时在配置里显式写 `network.proxy`。
 
 ## 数据来源与规则
 
@@ -180,6 +204,7 @@ docker run -d --name dotd --restart=always \
 |---|---|
 | `该账号需要滑块验证码` | 教务对陌生 IP 要求滑块。先在浏览器登录一次，或换到常用网络；服务无法绕过 |
 | `统一认证已通过，但教务未建立会话` | 票据交换没走完或教务要求二次验证；先跑 `dotd debug-login` 看每一跳，再在浏览器登录一次 |
+| 登录/同步返回 `403` | 出站走了代理或 VPN。检查 `network.proxy` 是否为空，以及服务进程环境里有没有代理变量 |
 | `统一认证页面结构已变化` | 学校改了登录页字段，需要更新 `internal/jxfw/cas.go` |
 | `401` | Dot 密钥被删除或复制时多了空格；重新生成并更新 `dot.api_key_file` |
 | `404` | 设备序列号不对，或设备列表里还没有「画板 API」内容 |

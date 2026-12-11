@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sseaan/GDUT-Helper/server/internal/canvas"
+	"github.com/sseaan/GDUT-Helper/server/internal/netx"
 )
 
 // Errors returned by the client.
@@ -57,14 +58,18 @@ type Client struct {
 }
 
 // New builds a client against baseURL (defaults to the public service).
-func New(baseURL, apiKey string) *Client {
+// proxy is explicit; empty means direct, ignoring HTTP(S)_PROXY.
+func New(baseURL, apiKey, proxy string) *Client {
 	if strings.TrimRight(baseURL, "/") == "" {
 		baseURL = "https://dot.mindreset.tech"
 	}
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		apiKey:  strings.TrimSpace(apiKey),
-		http:    &http.Client{Timeout: 20 * time.Second},
+		http: &http.Client{
+			Timeout:   20 * time.Second,
+			Transport: netx.Transport(proxy),
+		},
 	}
 }
 
