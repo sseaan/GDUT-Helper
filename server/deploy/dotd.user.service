@@ -23,5 +23,10 @@ TimeoutStopSec=15s
 NoNewPrivileges=yes
 PrivateTmp=yes
 
+# 普通用户通常读不到自己的 journal（需要 systemd-journal 组），所以额外落一份文件日志。
+# 日志量很小（每小时几行）；需要长期保留时配一条 logrotate。
+StandardOutput=append:%h/gdutdot/dotd.log
+StandardError=append:%h/gdutdot/dotd.log
+
 [Install]
 WantedBy=default.target

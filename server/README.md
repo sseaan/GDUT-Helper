@@ -147,6 +147,12 @@ systemctl --user status dotd
 
 配置里的 `password_file` / `api_key_file` 用绝对路径。没有 linger 时服务只在你登录期间运行。
 
+单元把 stdout/stderr 同时写进 `~/gdutdot/dotd.log`（普通用户读不到自己的 journal）：
+
+```bash
+tail -f ~/gdutdot/dotd.log
+```
+
 ### VPS（Docker）
 
 ```bash
