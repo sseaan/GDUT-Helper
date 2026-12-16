@@ -8,6 +8,7 @@ import { ReminderService } from '../services/reminder/ReminderService';
 import { WidgetSnapshotService } from '../services/widget/WidgetSnapshotService';
 import { TimetableState } from '../state/TimetableState';
 import { LocalNotificationService } from '../services/notification/LocalNotificationService';
+import { DotSyncService } from '../services/dot/DotSyncService';
 
 export default class AutoSyncAbility extends WorkSchedulerExtensionAbility {
   onWorkStart(work: workScheduler.WorkInfo): void {
@@ -49,7 +50,8 @@ export default class AutoSyncAbility extends WorkSchedulerExtensionAbility {
       const tasks: Promise<void>[] = [
         this.safe('reminder refresh', ReminderService.refreshIfEnabled(this.context)),
         this.safe('calendar refresh', SystemCalendarSyncService.refreshIfEnabled(this.context)),
-        this.safe('widget write', WidgetSnapshotService.write(this.context))
+        this.safe('widget write', WidgetSnapshotService.write(this.context)),
+        this.safe('dot refresh', DotSyncService.refreshIfEnabled(this.context))
       ];
       if (semester !== null) {
         tasks.push(this.safe('notify', LocalNotificationService.notify(this.context, '课程表已同步',

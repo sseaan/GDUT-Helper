@@ -29,6 +29,7 @@ import { AppearancePage } from './profile/AppearancePage';
 import { FeatureSettingsPage } from './profile/FeatureSettingsPage';
 import { DataBackupPage } from './profile/DataBackupPage';
 import { CalDavPage } from './profile/CalDavPage';
+import { DotSyncPage } from './profile/DotSyncPage';
 import { AboutPage } from './profile/AboutPage';
 import { MoreServicesPage } from './campus/MoreServicesPage';
 import { PowerPage } from './electric/PowerPage';
@@ -44,6 +45,7 @@ import { SyncPage } from './sync/SyncPage';
 import { EventEditPage } from './event/EventEditPage';
 import { AppNavActions } from '../common/AppNavActions';
 import { ClockTicker } from '../state/ClockTicker';
+import { DotSyncService } from '../services/dot/DotSyncService';
 import { CourseEditParam, EventEditParam } from '../domain/model/NavParams';
 
 @Entry
@@ -59,6 +61,7 @@ struct Index {
   @StorageLink('immersiveEnabled') immersiveEnabled: boolean = true;
   @StorageLink('materialLevel') materialLevel: number = 10;
   @StorageLink('handednessEnabled') handednessEnabled: boolean = true;
+  @StorageLink('timetableRevision') @Watch('onTimetableRevision') timetableRevision: number = 0;
   @State private pageVisible: boolean = true;
   @State private navBarVisible: boolean = true;
   private navActions: AppNavActions = new AppNavActions();
@@ -155,6 +158,16 @@ struct Index {
     };
   }
 
+  onTimetableRevision(): void {
+    try {
+      const context: common.UIAbilityContext =
+        this.getUIContext().getHostContext() as common.UIAbilityContext;
+      DotSyncService.refreshIfEnabled(context).catch(() => {});
+    } catch (error) {
+      // Automatic upload must never affect navigation or timetable updates.
+    }
+  }
+
   onPageShow(): void {
     this.pageVisible = true;
   }
@@ -209,6 +222,8 @@ struct Index {
       DataBackupPage({ onOpenCalDav: () => this.stack.pushPathByName('caldav', null) })
     } else if (name === 'caldav') {
       CalDavPage()
+    } else if (name === 'dot-sync') {
+      DotSyncPage()
     } else if (name === 'about') {
       AboutPage()
     } else if (name === 'more-services') {
@@ -290,6 +305,7 @@ struct Index {
             onOpenFeatures: () => this.stack.pushPathByName('features', null),
             onOpenAppearance: () => this.stack.pushPathByName('appearance', null),
             onOpenDataBackup: () => this.stack.pushPathByName('data-backup', null),
+            onOpenDotSync: () => this.stack.pushPathByName('dot-sync', null),
             onOpenAbout: () => this.stack.pushPathByName('about', null)
           })
         }.tabBar(this.tabIcon(4))

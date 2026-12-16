@@ -175,6 +175,7 @@ export struct ProfilePage {
   onOpenFeatures: () => void = () => {};
   onOpenAppearance: () => void = () => {};
   onOpenDataBackup: () => void = () => {};
+  onOpenDotSync: () => void = () => {};
   onOpenAbout: () => void = () => {};
   @StorageLink('timetableRevision') @Watch('onRevisionChange') revision: number = 0;
   @StorageLink('profileNameRevision') @Watch('onNameRevision') nameRevision: number = 0;
@@ -766,6 +767,13 @@ export struct ProfilePage {
             label: '数据与备份',
             detail: 'JSON 备份 · ICS/XLSX 导入',
             onTap: () => this.onOpenDataBackup()
+          })
+          Divider().color(AppTheme.DIVIDER).opacity(0.5).margin({ left: 16, right: 16 })
+          SettingsRow({
+            icon: $r('sys.symbol.arrow_clockwise'),
+            label: '墨水屏推送',
+            detail: '自建 HTTPS 服务 · 默认关闭',
+            onTap: () => this.onOpenDotSync()
           })
           Divider().color(AppTheme.DIVIDER).opacity(0.5).margin({ left: 16, right: 16 })
           SettingsToggleRow({

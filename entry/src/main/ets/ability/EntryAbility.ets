@@ -8,6 +8,7 @@ import { AppearanceSettings } from '../state/AppearanceSettings';
 import { DisplaySettings } from '../state/DisplaySettings';
 import { ClockTicker } from '../state/ClockTicker';
 import { SelectionEngine } from '../services/selection/SelectionEngine';
+import { DotSyncService } from '../services/dot/DotSyncService';
 
 const DOMAIN: number = 0x0000;
 const TAG: string = 'GDUTHelper';
@@ -53,6 +54,7 @@ export default class EntryAbility extends UIAbility {
     ReminderService.refreshIfEnabled(this.context).catch(() => {});
     SystemCalendarSyncService.refreshIfEnabled(this.context).catch(() => {});
     WidgetSnapshotService.write(this.context).catch(() => {});
+    DotSyncService.refreshIfEnabled(this.context).catch(() => {});
   }
 
   onBackground(): void {
