@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { relationalStore } from '@kit.ArkData';
 import { HdsNavDestination, HdsNavDestinationTitleMode } from '@kit.UIDesignKit';
 import { AppTheme } from '../../common/Theme';
 import { ThemeColor } from '../../common/ThemeColor';
@@ -6,6 +7,7 @@ import { immersiveTitleBar } from '../../common/TitleBarOptions';
 import { Semester } from '../../domain/model/TimetableModels';
 import { SyncPlan } from '../../domain/model/SyncPlan';
 import { TimetableRepository } from '../../data/TimetableRepository';
+import { Database } from '../../data/Database';
 import { TimetableSyncService } from '../../services/sync/TimetableSyncService';
 import { CalDavSyncService } from '../../services/caldav/CalDavSyncService';
 import { SyncSettings } from '../../services/sync/SyncSettings';
@@ -17,6 +19,7 @@ import { JxfwError, JxfwErrorKind, SyncSummary } from '../../services/jxfw/JxfwM
 import { JxfwProfileService } from '../../services/jxfw/JxfwProfileService';
 import { PortalService } from '../../services/portal/PortalService';
 import { isValidTermCode, surroundingTermCodes, termLabel } from '../../services/jxfw/JxfwTerms';
+import { JxfwTermSelection, JxfwTermSelectionResult } from '../../services/jxfw/JxfwTermSelection';
 import { TimetableState } from '../../state/TimetableState';
 import { todayIso, weekOf } from '../../domain/timetable/TimetableEngine';
 
@@ -43,6 +46,11 @@ struct SyncInfoRow {
     .width('100%')
     .height(32)
   }
+}
+
+interface AppliedFullSync {
+  saved: Semester;
+  summary: SyncSummary;
 }
 
 @Component
@@ -101,24 +109,11 @@ export struct SyncPage {
     try {
       this.semesters = await TimetableRepository.listSemesters(this.context());
       this.semester = await TimetableRepository.getCurrentSemester(this.context());
-      const candidates: string[] = surroundingTermCodes(new Date());
-      if (this.semester !== null && isValidTermCode(this.semester.termCode) &&
-        candidates.indexOf(this.semester.termCode.trim()) < 0) {
-        candidates.push(this.semester.termCode.trim());
-      }
-      for (const item of this.semesters) {
-        const code: string = item.termCode.trim();
-        if (isValidTermCode(code) && candidates.indexOf(code) < 0) {
-          candidates.push(code);
-        }
-      }
-      this.termOptions = candidates;
-      const preferred: string = this.semester !== null && isValidTermCode(this.semester.termCode)
-        ? this.semester.termCode.trim() : surroundingTermCodes(new Date())[1];
-      if (this.selectedTerm.length === 0 || this.termOptions.indexOf(this.selectedTerm) < 0) {
-        this.selectedTerm = this.termOptions.indexOf(preferred) >= 0 ? preferred : this.termOptions[0];
-      }
-      this.refreshSelectedExisting();
+      const projection: JxfwTermSelectionResult = JxfwTermSelection.project(
+        this.semesters, this.semester, this.selectedTerm, new Date());
+      this.termOptions = projection.termOptions;
+      this.selectedTerm = projection.selectedTerm;
+      this.selectedExisting = projection.selectedExisting;
       const saved: SavedCredentials | null = await CredentialsStore.load();
       if (saved !== null) {
         this.username = saved.username;
@@ -311,48 +306,48 @@ export struct SyncPage {
     this.applying = true;
     this.error = '';
     try {
+      const context: common.Context = this.context();
       const target: Semester = this.previewSemester;
-      const startDate: string = this.plan.startDate.length > 0
-        ? this.plan.startDate
+      const plan: SyncPlan = this.plan;
+      const startDate: string = plan.startDate.length > 0
+        ? plan.startDate
         : (target.startDate.length > 0 ? target.startDate : todayIso());
       let totalWeeks: number = target.totalWeeks;
-      if (this.plan.totalWeeks > totalWeeks) {
-        totalWeeks = this.plan.totalWeeks;
+      if (plan.totalWeeks > totalWeeks) {
+        totalWeeks = plan.totalWeeks;
       }
       if (totalWeeks < 1) {
         totalWeeks = 20;
       }
-      const saved: Semester = await TimetableRepository.ensureSemesterForTerm(
-        this.context(), target.id, termLabel(target.termCode), startDate, totalWeeks, target.termCode);
-      if (saved.id !== target.id) {
-        for (const course of this.plan.add) {
-          course.semesterId = saved.id;
-        }
-        for (const course of this.plan.update) {
-          course.semesterId = saved.id;
-        }
-        for (const event of this.plan.exams) {
-          event.semesterId = saved.id;
-        }
-      }
-      const summary: SyncSummary =
-        await TimetableSyncService.applyFullSync(this.context(), saved, this.plan);
-      this.result = this.summaryText(summary, false);
-      // 课表变了就顺手刷新 CalDAV 镜像；失败不影响同步结果。
-      CalDavSyncService.pushIfEnabled(this.context());
+      const applied: AppliedFullSync = await Database.transaction(context,
+        async (tx: relationalStore.Transaction): Promise<AppliedFullSync> => {
+          const saved: Semester = await TimetableRepository.ensureSemesterForTerm(
+            context, target.id, termLabel(target.termCode), startDate, totalWeeks, target.termCode, tx);
+          const summary: SyncSummary =
+            await TimetableSyncService.applyFullSync(context, saved, plan, tx);
+          return { saved: saved, summary: summary };
+        });
+      const saved: Semester = applied.saved;
+      this.result = this.summaryText(applied.summary, false);
       this.lastFull = this.formatNow();
-      await SyncSettings.set(this.context(), 'last_full', this.lastFull);
-      await SyncSettings.set(this.context(), 'last_result', this.result);
-      this.semester = await TimetableRepository.getCurrentSemester(this.context());
-      this.semesters = await TimetableRepository.listSemesters(this.context());
+      this.semester = saved;
       this.selectedTerm = saved.termCode;
-      this.refreshSelectedExisting();
-      this.deletedImports = (await TimetableRepository.listTombstones(this.context(), saved.id)).length;
       this.showPreview = false;
       this.plan = null;
       this.previewSemester = null;
       TimetableState.bump();
       this.toast(`已导入 ${saved.name}`);
+      // 事务已提交；以下刷新与镜像失败不影响导入结果。
+      try {
+        await SyncSettings.set(context, 'last_full', this.lastFull);
+        await SyncSettings.set(context, 'last_result', this.result);
+        this.semesters = await TimetableRepository.listSemesters(context);
+        this.refreshSelectedExisting();
+        this.deletedImports = (await TimetableRepository.listTombstones(context, saved.id)).length;
+      } catch (error) {
+        // 已提交的数据不回滚。
+      }
+      CalDavSyncService.pushIfEnabled(context);
     } catch (error) {
       this.handleError(error);
     } finally {
@@ -375,15 +370,20 @@ export struct SyncPage {
     this.syncing = true;
     this.error = '';
     try {
+      const context: common.Context = this.context();
       const week: number = this.currentWeek() + 1;
       const summary: SyncSummary =
-        await TimetableSyncService.syncWeek(this.context(), this.semester, week);
+        await TimetableSyncService.syncWeek(context, this.semester, week);
       this.result = this.summaryText(summary, true);
       this.lastWeek = this.formatNow();
-      await SyncSettings.set(this.context(), 'last_week', this.lastWeek);
-      await SyncSettings.set(this.context(), 'last_result', this.result);
       TimetableState.bump();
       this.toast('下周课表已更新');
+      try {
+        await SyncSettings.set(context, 'last_week', this.lastWeek);
+        await SyncSettings.set(context, 'last_result', this.result);
+      } catch (error) {
+        // 偏好写入失败不影响已提交的周同步。
+      }
     } catch (error) {
       this.handleError(error);
     } finally {
@@ -810,17 +810,18 @@ export struct SyncPage {
           .alignItems(HorizontalAlign.Start)
 
           Row() {
-            Text('每周日晚自动同步')
+            Text('每 7 天自动同步一次（系统调度，可能延后）')
               .fontSize(AppTheme.FONT_BODY)
               .fontColor(AppTheme.TEXT_PRIMARY)
             Blank()
             Toggle({ type: ToggleType.Switch, isOn: this.autoSync })
               .selectedColor(this.brandTextColor)
               .onChange(async (isOn: boolean) => {
+                const previous: boolean = this.autoSync;
                 const ok: boolean = await AutoSyncService.setEnabled(this.context(), isOn);
-                this.autoSync = ok ? isOn : false;
+                this.autoSync = ok ? isOn : previous;
                 if (!ok) {
-                  this.toast('无法启动后台同步任务');
+                  this.toast('无法更新自动同步设置');
                 }
               })
           }
@@ -862,6 +863,7 @@ export struct SyncPage {
     }
     .titleBar(immersiveTitleBar($r('app.string.sync_title')))
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
     .bindSheet(this.showPreview, this.previewSheet(), {
       height: SheetSize.FIT_CONTENT,

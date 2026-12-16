@@ -1,4 +1,12 @@
-import { JxfwExam, JxfwLesson, JxfwWeek, JxfwWeekDay, JxfwWeekLesson } from './JxfwModels';
+import {
+  JxfwError,
+  JxfwErrorKind,
+  JxfwExam,
+  JxfwLesson,
+  JxfwWeek,
+  JxfwWeekDay,
+  JxfwWeekLesson
+} from './JxfwModels';
 
 interface LessonRaw {
   kcmc?: string;
@@ -54,6 +62,8 @@ interface WeekEnvelope {
 interface ExamEnvelope {
   total?: number;
   rows?: ExamRaw[];
+  error?: string | number | boolean | null;
+  success?: boolean | string | number | null;
 }
 
 export class JxfwParser {
@@ -61,32 +71,55 @@ export class JxfwParser {
     const clean: string = html.replace(/<!--[\s\S]*?-->/g, '');
     const match: RegExpExecArray | null = /var\s+kbxx\s*=\s*(\[[\s\S]*?\]);/.exec(clean);
     if (match === null) {
-      return [];
+      throw new JxfwError('教务课表数据格式异常', JxfwErrorKind.PROTOCOL);
     }
+    let raw: Object[];
     try {
-      const raw: LessonRaw[] = JSON.parse(match[1]) as LessonRaw[];
-      const lessons: JxfwLesson[] = [];
-      for (const item of raw) {
-        if ((item.kcmc ?? '').length === 0) {
-          continue;
-        }
-        lessons.push({
-          kcmc: item.kcmc ?? '',
-          kcbh: item.kcbh ?? '',
-          jxbmc: item.jxbmc ?? '',
-          jcdm2: item.jcdm2 ?? '',
-          zcs: item.zcs ?? '',
-          xq: item.xq ?? '',
-          jxcdmcs: item.jxcdmcs ?? '',
-          teaxms: item.teaxms ?? '',
-          kcrwdm: item.kcrwdm ?? '',
-          sknrjj: JxfwParser.cleanContent(item.sknrjj ?? '')
-        });
+      const parsed: Object = JSON.parse(match[1]) as Object;
+      if (!Array.isArray(parsed)) {
+        throw new JxfwError('教务课表数据格式异常', JxfwErrorKind.PROTOCOL);
       }
-      return lessons;
+      raw = parsed as Object[];
     } catch (error) {
-      return [];
+      if (error instanceof JxfwError) {
+        throw error;
+      }
+      throw new JxfwError('教务课表数据解析失败', JxfwErrorKind.PROTOCOL);
     }
+    const lessons: JxfwLesson[] = [];
+    for (const entry of raw) {
+      if (entry === null || entry === undefined || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new JxfwError('教务课表包含无效课程记录', JxfwErrorKind.PROTOCOL);
+      }
+      const item: LessonRaw = entry as LessonRaw;
+      const kcmc: string = JxfwParser.requiredText(item.kcmc, '教务课表缺少课程名称');
+      const jcdm2: string = JxfwParser.requiredText(item.jcdm2, '教务课表缺少节次');
+      const zcs: string = JxfwParser.requiredText(item.zcs, '教务课表缺少周次');
+      const xq: string = JxfwParser.requiredText(item.xq, '教务课表缺少星期');
+      if (!JxfwParser.validNumberList(jcdm2, 1, 12) || !JxfwParser.validNumberList(zcs, 1, 30)) {
+        throw new JxfwError('教务课表的节次或周次格式无效', JxfwErrorKind.PROTOCOL);
+      }
+      if (!/^\d+$/.test(xq.trim())) {
+        throw new JxfwError('教务课表的星期格式无效', JxfwErrorKind.PROTOCOL);
+      }
+      const weekday: number = Number.parseInt(xq.trim(), 10);
+      if (weekday < 1 || weekday > 7) {
+        throw new JxfwError('教务课表的星期超出范围', JxfwErrorKind.PROTOCOL);
+      }
+      lessons.push({
+        kcmc: kcmc,
+        kcbh: item.kcbh ?? '',
+        jxbmc: item.jxbmc ?? '',
+        jcdm2: jcdm2,
+        zcs: zcs,
+        xq: xq,
+        jxcdmcs: item.jxcdmcs ?? '',
+        teaxms: item.teaxms ?? '',
+        kcrwdm: item.kcrwdm ?? '',
+        sknrjj: JxfwParser.cleanContent(item.sknrjj ?? '')
+      });
+    }
+    return lessons;
   }
 
   static parseWeek(json: string): JxfwWeek {
@@ -131,34 +164,70 @@ export class JxfwParser {
   }
 
   static parseExams(json: string): JxfwExam[] {
+    let parsed: Object;
     try {
-      const envelope: ExamEnvelope = JSON.parse(json) as ExamEnvelope;
-      const rows: ExamRaw[] = envelope.rows ?? [];
-      const exams: JxfwExam[] = [];
-      for (const row of rows) {
-        if ((row.ksrcdm ?? '').length === 0 || (row.kcmc ?? '').length === 0) {
-          continue;
-        }
-        exams.push({
-          ksrcdm: row.ksrcdm ?? '',
-          kcmc: row.kcmc ?? '',
-          kcbh: row.kcbh ?? '',
-          ksrq: row.ksrq ?? '',
-          kssj: row.kssj ?? '',
-          zc: row.zc ?? '',
-          xq: row.xq ?? '',
-          jcdm2: row.jcdm2 ?? '',
-          kscdmc: row.kscdmc ?? '',
-          xqmc: row.xqmc ?? '',
-          kslbmc: row.kslbmc ?? '',
-          ksaplxmc: row.ksaplxmc ?? '',
-          jkteaxms: row.jkteaxms ?? ''
-        });
-      }
-      return exams;
+      parsed = JSON.parse(json) as Object;
     } catch (error) {
-      return [];
+      throw new JxfwError('教务考试数据解析失败', JxfwErrorKind.PROTOCOL);
     }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new JxfwError('教务考试数据格式异常', JxfwErrorKind.PROTOCOL);
+    }
+    const envelope: ExamEnvelope = parsed as ExamEnvelope;
+    if (envelope.error !== undefined && envelope.error !== null &&
+      (typeof envelope.error !== 'string' || envelope.error.trim().length > 0)) {
+      throw new JxfwError('教务考试数据返回异常', JxfwErrorKind.PROTOCOL);
+    }
+    if (envelope.success !== undefined && envelope.success !== true) {
+      throw new JxfwError('教务考试数据返回异常', JxfwErrorKind.PROTOCOL);
+    }
+    if (typeof envelope.total !== 'number' || !Number.isInteger(envelope.total) ||
+      envelope.total < 0) {
+      throw new JxfwError('教务考试数据缺少有效的 total', JxfwErrorKind.PROTOCOL);
+    }
+    if (!Array.isArray(envelope.rows)) {
+      throw new JxfwError('教务考试数据缺少有效的 rows', JxfwErrorKind.PROTOCOL);
+    }
+    const rows: Object[] = envelope.rows as Object[];
+    if (rows.length !== envelope.total) {
+      throw new JxfwError('教务考试数据分页不完整', JxfwErrorKind.PROTOCOL);
+    }
+    const exams: JxfwExam[] = [];
+    const seenIds: string[] = [];
+    for (const entry of rows) {
+      if (entry === null || entry === undefined || typeof entry !== 'object' || Array.isArray(entry)) {
+        throw new JxfwError('教务考试数据包含无效记录', JxfwErrorKind.PROTOCOL);
+      }
+      const row: ExamRaw = entry as ExamRaw;
+      const ksrcdm: string = JxfwParser.requiredText(row.ksrcdm, '教务考试缺少考试编号').trim();
+      const kcmc: string = JxfwParser.requiredText(row.kcmc, '教务考试缺少课程名称');
+      const ksrq: string = JxfwParser.requiredText(row.ksrq, '教务考试缺少考试日期').trim();
+      const kssj: string = JxfwParser.requiredText(row.kssj, '教务考试缺少考试时间').trim();
+      if (seenIds.indexOf(ksrcdm) >= 0) {
+        throw new JxfwError('教务考试数据存在重复记录', JxfwErrorKind.PROTOCOL);
+      }
+      seenIds.push(ksrcdm);
+      const times: number[] = JxfwParser.examTimes(ksrq, kssj);
+      if (times[0] <= 0 || times[1] <= times[0]) {
+        throw new JxfwError('教务考试时间无效', JxfwErrorKind.PROTOCOL);
+      }
+      exams.push({
+        ksrcdm: ksrcdm,
+        kcmc: kcmc,
+        kcbh: row.kcbh ?? '',
+        ksrq: ksrq,
+        kssj: kssj,
+        zc: row.zc ?? '',
+        xq: row.xq ?? '',
+        jcdm2: row.jcdm2 ?? '',
+        kscdmc: row.kscdmc ?? '',
+        xqmc: row.xqmc ?? '',
+        kslbmc: row.kslbmc ?? '',
+        ksaplxmc: row.ksaplxmc ?? '',
+        jkteaxms: row.jkteaxms ?? ''
+      });
+    }
+    return exams;
   }
 
   static firstMonday(week: JxfwWeek): string {
@@ -176,6 +245,47 @@ export class JxfwParser {
 
   static weeks(text: string): number[] {
     return JxfwParser.numberList(text, 1, 30);
+  }
+
+  private static requiredText(value: string | undefined, message: string): string {
+    if (typeof value !== 'string' || value.trim().length === 0) {
+      throw new JxfwError(message, JxfwErrorKind.PROTOCOL);
+    }
+    return value;
+  }
+
+  private static validNumberList(text: string, min: number, max: number): boolean {
+    let tokens: number = 0;
+    for (const part of text.split(',')) {
+      const token: string = part.trim();
+      if (token.length === 0) {
+        continue;
+      }
+      const match: RegExpExecArray | null = /^(\d+)(?:\s*-\s*(\d+))?$/.exec(token);
+      if (match === null) {
+        return false;
+      }
+      const start: number = Number.parseInt(match[1], 10);
+      const end: number = match[2] !== undefined ? Number.parseInt(match[2], 10) : start;
+      if (start < min || start > max || end < min || end > max) {
+        return false;
+      }
+      tokens++;
+    }
+    return tokens > 0;
+  }
+
+  private static clockMinutes(text: string): number {
+    const match: RegExpExecArray | null = /^(\d{1,2}):(\d{2})$/.exec(text);
+    if (match === null) {
+      return -1;
+    }
+    const hour: number = Number.parseInt(match[1], 10);
+    const minute: number = Number.parseInt(match[2], 10);
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+      return -1;
+    }
+    return hour * 60 + minute;
   }
 
   /** Accepts both "01,02" and "01-04" forms; returns sorted unique values. */
@@ -316,23 +426,34 @@ export class JxfwParser {
   }
 
   static examTimes(date: string, time: string): number[] {
-    const dateParts: string[] = date.split('-');
-    if (dateParts.length !== 3) {
+    const dateMatch: RegExpExecArray | null =
+      /^(\d{4})-(\d{2})-(\d{2})$/.exec(date.trim());
+    if (dateMatch === null) {
       return [0, 0];
     }
-    const times: string[] = time.split('--');
-    const startParts: string[] = (times[0] ?? '00:00').trim().split(':');
-    const endParts: string[] = (times.length > 1 ? times[1] : times[0]).trim().split(':');
-    const year: number = Number.parseInt(dateParts[0], 10);
-    const month: number = Number.parseInt(dateParts[1], 10) - 1;
-    const day: number = Number.parseInt(dateParts[2], 10);
-    const startHour: number = Number.parseInt(startParts[0] ?? '0', 10);
-    const startMinute: number = Number.parseInt(startParts[1] ?? '0', 10);
-    const endHour: number = Number.parseInt(endParts[0] ?? '0', 10);
-    const endMinute: number = Number.parseInt(endParts[1] ?? '0', 10);
+    const year: number = Number.parseInt(dateMatch[1], 10);
+    const month: number = Number.parseInt(dateMatch[2], 10);
+    const day: number = Number.parseInt(dateMatch[3], 10);
+    if (year < 1000 || month < 1 || month > 12 || day < 1 || day > 31) {
+      return [0, 0];
+    }
+    const probe: Date = new Date(Date.UTC(year, month - 1, day));
+    if (probe.getUTCFullYear() !== year || probe.getUTCMonth() !== month - 1 ||
+      probe.getUTCDate() !== day) {
+      return [0, 0];
+    }
+    const parts: string[] = time.trim().split('--');
+    if (parts.length !== 2) {
+      return [0, 0];
+    }
+    const start: number = JxfwParser.clockMinutes(parts[0].trim());
+    const end: number = JxfwParser.clockMinutes(parts[1].trim());
+    if (start < 0 || end <= start) {
+      return [0, 0];
+    }
     return [
-      Date.UTC(year, month, day, startHour, startMinute),
-      Date.UTC(year, month, day, endHour, endMinute)
+      Date.UTC(year, month - 1, day, Math.floor(start / 60), start % 60),
+      Date.UTC(year, month - 1, day, Math.floor(end / 60), end % 60)
     ];
   }
 }

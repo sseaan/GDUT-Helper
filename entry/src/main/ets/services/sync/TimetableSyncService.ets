@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { relationalStore } from '@kit.ArkData';
 import {
   Course,
   CourseException,
@@ -18,6 +19,7 @@ import {
   SyncSummary
 } from '../jxfw/JxfwModels';
 import { TimetableRepository } from '../../data/TimetableRepository';
+import { Database } from '../../data/Database';
 import { CoursePalette } from '../../common/CoursePalette';
 import { SyncPlan } from '../../domain/model/SyncPlan';
 import { weekOf } from '../../domain/timetable/TimetableEngine';
@@ -75,11 +77,17 @@ export class TimetableSyncService {
     const remoteKeys: string[] = [];
     for (const lesson of lessons) {
       const course: Course | null = TimetableSyncService.toCourse(semester, term, lesson);
-      if (course === null || remoteKeys.indexOf(course.id) >= 0) {
+      if (course === null) {
+        throw new JxfwError('教务课表包含无效课程，已取消本次同步', JxfwErrorKind.PROTOCOL);
+      }
+      if (remoteKeys.indexOf(course.id) >= 0) {
         continue;
       }
       remoteKeys.push(course.id);
       remoteCourses.push(course);
+    }
+    if (remoteCourses.length === 0) {
+      throw new JxfwError('教务系统未返回有效课程，已取消本次同步', JxfwErrorKind.PROTOCOL);
     }
     TimetableSyncService.applyWeekContent(remoteCourses, weekPool, contentWeeks);
     TimetableSyncService.assignColors(remoteCourses);
@@ -144,15 +152,19 @@ export class TimetableSyncService {
     let examsLoaded: boolean = false;
     try {
       const examList: JxfwExam[] = await client.fetchExamList(term);
-      exams = [];
+      const parsedExams: Event[] = [];
       for (const exam of examList) {
         const event: Event | null = TimetableSyncService.toExamEvent(semester.id, term, exam);
-        if (event !== null) {
-          exams.push(event);
+        if (event === null) {
+          throw new JxfwError('教务考试数据包含无效时间', JxfwErrorKind.PROTOCOL);
         }
+        parsedExams.push(event);
       }
+      exams = parsedExams;
       examsLoaded = true;
     } catch (error) {
+      exams = [];
+      examsLoaded = false;
       const message: string = error instanceof Error ? error.message : '考试数据同步失败';
       warnings.push(message);
     }
@@ -174,30 +186,57 @@ export class TimetableSyncService {
   static async applyFullSync(
     context: common.Context,
     semester: Semester,
-    plan: SyncPlan
+    plan: SyncPlan,
+    tx?: relationalStore.Transaction
   ): Promise<SyncSummary> {
+    if (tx !== undefined) {
+      return TimetableSyncService.applyFullSyncInTx(context, semester, plan, tx);
+    }
+    return Database.transaction(context,
+      (transaction: relationalStore.Transaction): Promise<SyncSummary> =>
+        TimetableSyncService.applyFullSyncInTx(context, semester, plan, transaction));
+  }
+
+  private static async applyFullSyncInTx(
+    context: common.Context,
+    semester: Semester,
+    plan: SyncPlan,
+    tx: relationalStore.Transaction
+  ): Promise<SyncSummary> {
+    if (!plan.hasRemoteCourses) {
+      throw new JxfwError('教务课表数据无效，已取消本次同步', JxfwErrorKind.PROTOCOL);
+    }
+    const current: Semester | null =
+      await TimetableRepository.getSemester(context, semester.id, tx);
+    if (current === null || current.termCode.trim() !== semester.termCode.trim()) {
+      throw new JxfwError('学期已变更，已取消本次同步', JxfwErrorKind.PROTOCOL);
+    }
     for (const course of plan.add) {
-      await TimetableRepository.saveCourse(context, course);
+      await TimetableRepository.saveCourse(context,
+        TimetableSyncService.copyCourseForSemester(course, semester.id), tx);
     }
     for (const course of plan.update) {
-      await TimetableRepository.saveCourse(context, course);
+      await TimetableRepository.saveCourse(context,
+        TimetableSyncService.copyCourseForSemester(course, semester.id), tx);
     }
     for (const course of plan.remove) {
-      await TimetableRepository.deleteSyncedCourse(context, course.id);
+      await TimetableRepository.deleteSyncedCourse(context, course.id, tx);
     }
     if (plan.examsLoaded) {
       const externalIds: string[] = [];
       for (const event of plan.exams) {
-        await TimetableRepository.upsertEvent(context, event);
-        externalIds.push(event.externalId);
+        const exam: Event = TimetableSyncService.copyEventForSemester(event, semester.id);
+        await TimetableRepository.upsertEvent(context, exam, tx);
+        externalIds.push(exam.externalId);
       }
-      await TimetableRepository.deleteExamEventsExcept(context, semester.id, externalIds);
+      await TimetableRepository.deleteExamEventsExcept(context, semester.id, externalIds,
+        semester.termCode, tx);
     }
     if (plan.startDate.length > 0 && plan.startDate !== semester.startDate) {
-      await TimetableRepository.updateSemesterStartDate(context, semester.id, plan.startDate);
+      await TimetableRepository.updateSemesterStartDate(context, semester.id, plan.startDate, tx);
     }
     if (plan.totalWeeks > semester.totalWeeks) {
-      await TimetableRepository.updateSemesterTotalWeeks(context, semester.id, plan.totalWeeks);
+      await TimetableRepository.updateSemesterTotalWeeks(context, semester.id, plan.totalWeeks, tx);
     }
     return {
       added: plan.add.length,
@@ -227,14 +266,26 @@ export class TimetableSyncService {
     if (weekData.lessons.length === 0) {
       throw new JxfwError(`第 ${week} 周没有返回课程数据`, JxfwErrorKind.PROTOCOL);
     }
-    const courses: Course[] = (await TimetableRepository.listCourses(context, semester.id))
+    return Database.transaction(context,
+      (tx: relationalStore.Transaction): Promise<SyncSummary> =>
+        TimetableSyncService.applyWeekInTx(context, semester, week, weekData, tx));
+  }
+
+  private static async applyWeekInTx(
+    context: common.Context,
+    semester: Semester,
+    week: number,
+    weekData: JxfwWeek,
+    tx: relationalStore.Transaction
+  ): Promise<SyncSummary> {
+    const courses: Course[] = (await TimetableRepository.listCourses(context, semester.id, tx))
       .filter((course: Course) => course.source === 'IMPORT');
     const weekExceptions: CourseException[] =
-      await TimetableRepository.listExceptions(context, semester.id);
+      await TimetableRepository.listExceptions(context, semester.id, tx);
     const manualCourseIds: string[] = weekExceptions
       .filter((item: CourseException) => item.week === week && item.source === 'MANUAL')
       .map((item: CourseException) => item.courseId);
-    await TimetableRepository.deleteExceptionsForWeek(context, semester.id, week);
+    await TimetableRepository.deleteExceptionsForWeek(context, semester.id, week, tx);
 
     let added: number = 0;
     let updated: number = 0;
@@ -276,7 +327,7 @@ export class TimetableSyncService {
             source: 'SYNC',
             createdAt: 0,
             updatedAt: 0
-          });
+          }, tx);
           added++;
         }
         continue;
@@ -289,7 +340,7 @@ export class TimetableSyncService {
         continue;
       }
       if (match.sknrjj.length > 0 && match.sknrjj !== course.content) {
-        await TimetableRepository.updateCourseContent(context, course.id, match.sknrjj);
+        await TimetableRepository.updateCourseContent(context, course.id, match.sknrjj, tx);
       }
       const roomChanged: boolean = room.length > 0 && !TimetableSyncService.sameRoom(course.room, room);
       const changed: boolean = weekday !== course.weekday ||
@@ -310,7 +361,7 @@ export class TimetableSyncService {
           source: 'SYNC',
           createdAt: 0,
           updatedAt: 0
-        });
+        }, tx);
         updated++;
       }
     }
@@ -446,7 +497,7 @@ export class TimetableSyncService {
     exam: JxfwExam
   ): Event | null {
     const times: number[] = JxfwParser.examTimes(exam.ksrq, exam.kssj);
-    if (times[0] === 0) {
+    if (times[0] <= 0 || times[1] <= times[0]) {
       return null;
     }
     const place: string = exam.kscdmc.trim();
@@ -477,6 +528,44 @@ export class TimetableSyncService {
       a.note === b.note &&
       a.colorKey === b.colorKey &&
       TimetableSyncService.sameNumbers(a.weeks, b.weeks);
+  }
+
+  private static copyCourseForSemester(course: Course, semesterId: string): Course {
+    return {
+      id: course.id,
+      semesterId: semesterId,
+      name: course.name,
+      teacher: course.teacher,
+      room: course.room,
+      weekday: course.weekday,
+      startPeriod: course.startPeriod,
+      endPeriod: course.endPeriod,
+      weeks: course.weeks.slice(),
+      colorKey: course.colorKey,
+      content: course.content,
+      note: course.note,
+      source: course.source,
+      createdAt: course.createdAt,
+      updatedAt: course.updatedAt
+    };
+  }
+
+  private static copyEventForSemester(event: Event, semesterId: string): Event {
+    return {
+      id: event.id,
+      semesterId: semesterId,
+      title: event.title,
+      startTime: event.startTime,
+      endTime: event.endTime,
+      allDay: event.allDay,
+      location: event.location,
+      note: event.note,
+      category: event.category,
+      source: event.source,
+      externalId: event.externalId,
+      createdAt: event.createdAt,
+      updatedAt: event.updatedAt
+    };
   }
 
   private static sameRoom(base: string, weekly: string): boolean {
