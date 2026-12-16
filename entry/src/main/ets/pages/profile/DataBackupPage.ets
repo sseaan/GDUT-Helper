@@ -4,7 +4,11 @@ import { AppTheme } from '../../common/Theme';
 import { immersiveTitleBar } from '../../common/TitleBarOptions';
 import { TimetableState } from '../../state/TimetableState';
 import { BackupBundle, BackupPreview, previewOf } from '../../services/backup/BackupModels';
-import { BackupService } from '../../services/backup/BackupService';
+import {
+  BackupAncillaryFailure,
+  BackupOperationResult,
+  BackupService
+} from '../../services/backup/BackupService';
 import { IcsImportService, IcsPreview } from '../../services/importexport/IcsImportService';
 import { IcsExportService, IcsExportResult } from '../../services/importexport/IcsExportService';
 import { XlsxImportService, XlsxPreview } from '../../services/importexport/XlsxImportService';
@@ -32,6 +36,10 @@ export struct DataBackupPage {
   @State pendingRestore: BackupBundle | null = null;
   @State pendingIcs: IcsPreview | null = null;
   @State pendingXlsx: XlsxPreview | null = null;
+  @State retryAvailable: boolean = false;
+  private retryKind: string = '';
+  private retrySteps: string[] = [];
+  private retryBundle: BackupBundle | null = null;
 
   private context(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -50,11 +58,17 @@ export struct DataBackupPage {
     return `${date.getMonth() + 1}/${date.getDate()} ${`${date.getHours()}`.padStart(2, '0')}:${`${date.getMinutes()}`.padStart(2, '0')}`;
   }
 
+  private formatIcsDate(value: number): string {
+    const date: Date = new Date(value);
+    return `${date.getUTCMonth() + 1}/${date.getUTCDate()} ${`${date.getUTCHours()}`.padStart(2, '0')}:${`${date.getUTCMinutes()}`.padStart(2, '0')}`;
+  }
+
   private async exportBackup(): Promise<void> {
     if (this.busy) {
       return;
     }
     this.busy = true;
+    this.clearRetryState();
     this.error = '';
     this.status = '';
     try {
@@ -73,6 +87,7 @@ export struct DataBackupPage {
       return;
     }
     this.busy = true;
+    this.clearRetryState();
     this.error = '';
     this.status = '';
     try {
@@ -91,6 +106,7 @@ export struct DataBackupPage {
       return;
     }
     this.busy = true;
+    this.clearRetryState();
     this.error = '';
     this.status = '';
     try {
@@ -120,12 +136,13 @@ export struct DataBackupPage {
       return;
     }
     this.busy = true;
+    this.clearRetryState();
     this.error = '';
     this.status = '';
     try {
       const uri: string = await BackupService.pickFile(this.context(), 'ics');
-      const preview: IcsPreview = await IcsImportService.preview(this.context(),
-        BackupService.readTextUri(uri));
+      const source: string = await BackupService.readTextUri(uri);
+      const preview: IcsPreview = await IcsImportService.preview(this.context(), source);
       this.pendingIcs = preview;
       this.pendingRestore = null;
       this.pendingXlsx = null;
@@ -133,7 +150,7 @@ export struct DataBackupPage {
       this.previewTitle = '导入 ICS';
       this.previewLines = preview.events.slice(0, 8).map((event): PreviewLine => ({
         title: event.title,
-        detail: `${this.formatDate(event.startTime)}${event.location.length > 0 ? ' · ' + event.location : ''}`
+        detail: `${this.formatIcsDate(event.startTime)}${event.location.length > 0 ? ' · ' + event.location : ''}`
       }));
       this.previewWarnings = [`新增 ${preview.events.length} 个事件 · 跳过重复 ${preview.duplicates} 个`];
       if (preview.warnings.length > 0) {
@@ -152,6 +169,7 @@ export struct DataBackupPage {
       return;
     }
     this.busy = true;
+    this.clearRetryState();
     this.error = '';
     this.status = '';
     try {
@@ -204,6 +222,7 @@ export struct DataBackupPage {
       return;
     }
     this.busy = true;
+    this.clearRetryState();
     try {
       if (this.pendingKind === 'ics' && this.pendingIcs !== null) {
         const count: number = await IcsImportService.apply(this.context(), this.pendingIcs);
@@ -226,7 +245,7 @@ export struct DataBackupPage {
   private confirmClear(): void {
     AlertDialog.show({
       title: '清空本地数据',
-      message: '将删除学期、课程、日程/考试、成绩与体测缓存、桌面卡片快照，并清理已写入的系统日历和提醒。登录账号和外观设置会保留。确定继续吗？',
+      message: '将删除课表、日程、选课队列与本地缓存，并清理系统日历和提醒。登录账号和外观设置会保留。确定继续吗？',
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: {
         value: '清空',
@@ -238,18 +257,79 @@ export struct DataBackupPage {
     });
   }
 
+  private failureText(failures: BackupAncillaryFailure[]): string {
+    return failures.map((failure: BackupAncillaryFailure) =>
+      `${failure.label}：${failure.message}`).join('；');
+  }
+
+  private clearRetryState(): void {
+    this.retryAvailable = false;
+    this.retryKind = '';
+    this.retrySteps = [];
+    this.retryBundle = null;
+  }
+
+  private applyResult(kind: string, bundle: BackupBundle | null,
+    result: BackupOperationResult, retry: boolean): void {
+    const restore: boolean = kind === 'restore';
+    if (!retry) {
+      TimetableState.bump();
+    }
+    if (result.failures.length > 0) {
+      this.retryAvailable = true;
+      this.retryKind = kind;
+      this.retrySteps = result.failures.map((failure: BackupAncillaryFailure) => failure.step);
+      this.retryBundle = restore ? bundle : null;
+      const prefix: string = retry ? '重试后仍有附加步骤失败' :
+        (restore ? '数据已恢复，部分附加步骤失败' : '本地数据已清空，部分附加清理失败');
+      this.status = restore ? '已恢复（部分附加步骤待处理）' : '已清空（部分附加清理待处理）';
+      this.error = `${prefix}：${this.failureText(result.failures)}`;
+      if (!retry) {
+        this.toast(restore ? '已恢复，部分附加步骤失败' : '已清空，部分附加清理失败');
+      }
+      return;
+    }
+    this.clearRetryState();
+    this.error = '';
+    this.status = restore ? '备份已恢复' : '本地数据已清空';
+    this.toast(retry ? '附加步骤已完成' : this.status);
+  }
+
+  private async retryAncillary(): Promise<void> {
+    if (this.busy || !this.retryAvailable) {
+      return;
+    }
+    this.busy = true;
+    try {
+      if (this.retryKind === 'restore' && this.retryBundle !== null) {
+        const result: BackupOperationResult = await BackupService.retryRestoreAncillary(
+          this.context(), this.retryBundle, this.retrySteps);
+        this.applyResult('restore', this.retryBundle, result, true);
+      } else if (this.retryKind === 'clear') {
+        const result: BackupOperationResult = await BackupService.retryClearAncillary(
+          this.context(), this.retrySteps);
+        this.applyResult('clear', null, result, true);
+      } else {
+        this.clearRetryState();
+      }
+    } catch (error) {
+      this.error = error instanceof Error ? error.message : '重试附加步骤失败';
+    } finally {
+      this.busy = false;
+    }
+  }
+
   private async doClear(): Promise<void> {
     if (this.busy) {
       return;
     }
     this.busy = true;
+    this.clearRetryState();
     this.error = '';
     this.status = '';
     try {
-      await BackupService.clearLocalData(this.context());
-      this.status = '本地数据已清空';
-      TimetableState.bump();
-      this.toast('本地数据已清空');
+      const result: BackupOperationResult = await BackupService.clearLocalData(this.context());
+      this.applyResult('clear', null, result, false);
     } catch (error) {
       this.error = error instanceof Error ? error.message : '清空失败';
     } finally {
@@ -262,13 +342,13 @@ export struct DataBackupPage {
       return;
     }
     this.busy = true;
+    this.clearRetryState();
     this.error = '';
+    this.status = '';
     try {
-      await BackupService.restore(this.context(), bundle);
-      this.status = '备份已恢复';
+      const result: BackupOperationResult = await BackupService.restore(this.context(), bundle);
       this.showPreview = false;
-      TimetableState.bump();
-      this.toast('备份已恢复');
+      this.applyResult('restore', bundle, result, false);
     } catch (error) {
       this.error = error instanceof Error ? error.message : '恢复失败';
     } finally {
@@ -400,6 +480,26 @@ export struct DataBackupPage {
               .backgroundColor('#DFF0E4')
               .borderRadius(14)
           }
+          if (this.retryAvailable) {
+            Column({ space: 8 }) {
+              Text('仅重试未完成的附加步骤，不重复恢复或清空数据；日历和提醒按当前设置重新同步。')
+                .fontSize(AppTheme.FONT_TINY)
+                .fontColor(AppTheme.TEXT_SECONDARY)
+                .width('100%')
+              Button(this.busy ? '重试中…' : '重试附加步骤')
+                .width('100%')
+                .height(42)
+                .fontSize(AppTheme.FONT_CAPTION)
+                .enabled(!this.busy)
+                .onClick(() => {
+                  this.retryAncillary();
+                })
+            }
+            .width('100%')
+            .padding(12)
+            .backgroundColor('#FFF7E6')
+            .borderRadius(14)
+          }
 
           Text('备份与恢复')
             .fontSize(AppTheme.FONT_TINY)
@@ -411,7 +511,7 @@ export struct DataBackupPage {
             Divider().color(AppTheme.DIVIDER).opacity(0.5).margin({ left: 16, right: 16 })
             this.actionRow($r('sys.symbol.arrow_clockwise'), '从 JSON 恢复', '先预览数据数量和覆盖范围，再确认恢复', () => this.pickRestore())
             Divider().color(AppTheme.DIVIDER).opacity(0.5).margin({ left: 16, right: 16 })
-            this.actionRow($r('sys.symbol.exclamationmark_triangle_fill'), '清空本地数据', '删除学期、课程、日程和缓存；保留登录账号与偏好', () => this.confirmClear())
+            this.actionRow($r('sys.symbol.exclamationmark_triangle_fill'), '清空本地数据', '删除课表、日程、选课队列和缓存；保留登录账号与偏好', () => this.confirmClear())
           }
           .width('100%')
           .backgroundColor($r('app.color.profile_card_bg'))
@@ -478,6 +578,7 @@ export struct DataBackupPage {
     }
     .titleBar(immersiveTitleBar('数据与备份'))
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
     .bindSheet(this.showPreview, this.previewSheet(), {
       height: 560,

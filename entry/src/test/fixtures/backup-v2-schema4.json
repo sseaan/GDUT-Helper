@@ -1,0 +1,26 @@
+{
+  "format": "gdut-helper-backup",
+  "version": 2,
+  "checksum": "+jjzF3gC8fiNDx/M0wVtIRtUqIN7KQbpQpq+VB//0I4=",
+  "schemaVersion": 4,
+  "exportedAt": 1767225600000,
+  "semesters": [],
+  "periods": [],
+  "courses": [],
+  "exceptions": [],
+  "events": [],
+  "tombstones": [],
+  "grades": "",
+  "tzcs": "",
+  "settings": {
+    "themeMode": "system",
+    "immersiveEnabled": true,
+    "handednessEnabled": true,
+    "showCourseContent": false,
+    "campusNewsEnabled": true,
+    "campusDataEnabled": true,
+    "localNotificationsEnabled": false,
+    "themeColorId": "harmony",
+    "materialLevel": 10
+  }
+}
