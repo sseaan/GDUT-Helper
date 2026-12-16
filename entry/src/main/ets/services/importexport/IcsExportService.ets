@@ -3,7 +3,7 @@ import { util } from '@kit.ArkTS';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { TimetableRepository } from '../../data/TimetableRepository';
 import { Course, CourseException, Event, Semester } from '../../domain/model/TimetableModels';
-import { AgendaItem, AgendaKind, agendaForDate } from '../../domain/agenda/AgendaEngine';
+import { AgendaIndex, AgendaItem, AgendaKind } from '../../domain/agenda/AgendaEngine';
 import { parseIsoDate } from '../../domain/timetable/TimetableEngine';
 import { stableHash } from '../../common/StableHash';
 
@@ -185,10 +185,11 @@ export class IcsExportService {
     const start: Date = parseIsoDate(semester.startDate);
     const weeks: number = Math.max(1, semester.totalWeeks > 0 ? semester.totalWeeks : 20);
     const items: AgendaItem[] = [];
+    const index: AgendaIndex = new AgendaIndex(courses, exceptions, events, semester);
     for (let offset = 0; offset < weeks * 7; offset++) {
       const date: Date = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(),
         start.getUTCDate() + offset));
-      const dayItems: AgendaItem[] = agendaForDate(courses, exceptions, events, semester, date);
+      const dayItems: AgendaItem[] = index.forDate(date);
       for (const item of dayItems) {
         items.push(item);
       }

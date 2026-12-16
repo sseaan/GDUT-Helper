@@ -58,25 +58,38 @@ export function weekDateRange(semesterStart: string, week: number): string {
   return `${start.getUTCMonth() + 1}/${start.getUTCDate()} – ${end.getUTCMonth() + 1}/${end.getUTCDate()}`;
 }
 
+function exceptionKey(courseId: string, week: number): string {
+  return `${courseId}\u001f${week}`;
+}
+
+/** Builds (courseId, week) -> first exception map for one snapshot. */
+export function buildExceptionMap(
+  exceptions: CourseException[]
+): Map<string, CourseException> {
+  const map: Map<string, CourseException> = new Map<string, CourseException>();
+  for (const item of exceptions) {
+    const key: string = exceptionKey(item.courseId, item.week);
+    if (!map.has(key)) {
+      map.set(key, item);
+    }
+  }
+  return map;
+}
+
 /**
- * Expands all courses for one week, applying CANCEL and RESCHEDULE exceptions.
- * A RESCHEDULE exception for a week outside the course's normal week set is a
- * makeup class and is included.
+ * Expands all courses for one week using a prebuilt exception map.
+ * The first exception for a (course, week) pair wins; CANCEL removes the
+ * course and RESCHEDULE overrides only positive/non-empty fields. A RESCHEDULE
+ * for a week outside the course's normal week set is a makeup class.
  */
-export function expandWeek(
+export function expandWeekWithExceptionMap(
   courses: Course[],
-  exceptions: CourseException[],
+  exceptionMap: Map<string, CourseException>,
   week: number
 ): ExpandedCourse[] {
   const result: ExpandedCourse[] = [];
   for (const course of courses) {
-    let exception: CourseException | undefined = undefined;
-    for (const item of exceptions) {
-      if (item.courseId === course.id && item.week === week) {
-        exception = item;
-        break;
-      }
-    }
+    const exception: CourseException | undefined = exceptionMap.get(exceptionKey(course.id, week));
 
     if (exception !== undefined && exception.type === ExceptionType.CANCEL) {
       continue;
@@ -124,6 +137,19 @@ export function expandWeek(
     }
   }
   return result;
+}
+
+/**
+ * Expands all courses for one week, applying CANCEL and RESCHEDULE exceptions.
+ * A RESCHEDULE exception for a week outside the course's normal week set is a
+ * makeup class and is included.
+ */
+export function expandWeek(
+  courses: Course[],
+  exceptions: CourseException[],
+  week: number
+): ExpandedCourse[] {
+  return expandWeekWithExceptionMap(courses, buildExceptionMap(exceptions), week);
 }
 
 /** True when the course's end period on the given date has already passed. */
