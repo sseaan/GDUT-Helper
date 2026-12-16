@@ -1,16 +1,19 @@
 # dotd — 工大助手墨水屏推送服务
 
-把工大助手的「今日课程 / 考试 / 假期」推到 Dot. Quote/0 墨水屏的常驻服务。
+把工大助手 App 中**当前学期的本地课表**推到 Dot. Quote/0 墨水屏的常驻服务。
 
 Quote/0 是 2.66 吋、296×152、黑白双色的电子墨水屏，内容由 Dot 云端下发，设备只负责渲染一张静态卡片。
 它没有定时器、没有脚本、没有局域网接口，所以**「每天准点变一次」这件事必须由外部完成**。手机端做这件事有两个硬伤：
 鸿蒙后台定时按应用活跃度限频（2h～48h，甚至禁止），而卡片内容要精确到「今天第几周、距考试几天、距放假几天」。
 这个服务就是为了把这件事从手机搬到一台 7×24 的机器上。
 
+服务端**不再登录教务、不保存学校账号密码**：App 在「我的 → 墨水屏推送」通过 HTTPS 上传当前学期表（手动课程、
+单周停课/调课/补课、考试），服务端保存快照后按计划渲染并推送到 Dot。
+
 ```
-        ┌──────────── 每 6 小时 ────────────┐
-教务 CAS ──► jxfw 课表/考试 ──► 快照缓存 ──► 卡片渲染 ──► Dot 云端 ──► Quote/0
-        └──────────── 每天 07:00 / 17:00 推送 ────────────┘
+工大助手 App ──HTTPS PUT /v1/timetable──► dotd ──► state/cache.json
+                                              │
+                    每天 07:00 / 17:00 推送 ──┴──► 卡片渲染 ──► Dot 云端 ──► Quote/0
 ```
 
 卡片布局（左侧今日课程，右侧考试与假期）：
@@ -32,14 +35,141 @@ Quote/0 是 2.66 吋、296×152、黑白双色的电子墨水屏，内容由 Dot
 
 ## 能力
 
-- 原生 CAS 登录教务（AES-128-CBC 加密口令，与 App 同一套流程），无 WebView、无第三方依赖；
-- 同步整学期课表（周次/单双周/节次/教室/教师）与考试安排，缓存到本地 JSON，同步失败不破坏旧数据；
+- 接收 App 上传的当前学期表并**全量原子替换**本地快照（单用户、单学期），旧快照在请求无效时不会损坏；
+- 保留整学期课程（周次/单双周/节次/教室）与考试安排；手动课程、停课/调课/补课和考试以 App 上传为准；
 - 每天按 `schedule.times` 推送，内容不变时自动跳过（省电、避免刷屏）；
-- 课表有变化（教务调课、补考安排）时立刻重渲染，指纹不变则不动屏幕；
+- 学期表有变化时立刻重渲染，指纹不变则不动屏幕；变化推送失败会落盘待发送状态，后续 tick 或重启后补偿；
 - 寒暑假起点来自「学期最后一个安排」（如 1/15 高数考完即放寒假），法定节假日写在 `holidays.yaml`，两者取最近的；
 - 三套字体预设（`card.font`）：`hybrid`（标题粗黑 + 其余点阵，默认）、`pixel`、`sans`；
 - `render --html` 可以在浏览器里先看 296×152 的效果，`push --dry-run` 只打印请求体；
 - 单文件静态二进制（约 8MB），树莓派 / NAS / 国内 VPS 都能跑；容器里不需要装 tzdata。
+
+## 上传接口
+
+App 只使用一个接口上传当前学期表：
+
+```http
+PUT /v1/timetable
+Authorization: Bearer <upload.token>
+Content-Type: application/json
+
+{"term":"202601","term_label":"2026-2027 第一学期","start_date":"2026-09-07","total_weeks":20,"lessons":[],"exams":[]}
+```
+
+- 单用户**全量原子替换**：请求体是完整的一个学期；请求体最大 **2 MiB**，`Content-Type` 必须是 `application/json`；
+- 鉴权失败、格式无效或超限返回非 200，保留旧快照；只接受下表列出的字段（未知字段、末尾多余内容拒绝）；
+- 成功返回 `200 {"changed": boolean}`（内容是否相对之前变化，相同返回 `false`）；
+- 内容变化后交给调度器按卡片内容指纹去重，定时推送（`schedule.times`）与失败补偿保持不变。
+
+请求 JSON 字段：
+
+| 字段 | 约束 |
+|---|---|
+| `term` | 非空白字符串，学期代码（如 `202601`；末两位 `02` 按暑假命名，否则按寒假命名） |
+| `term_label` | 字符串，学期显示名 |
+| `start_date` | 有效的 `YYYY-MM-DD`；可非周一，按所在周周一作为第 1 周锚点 |
+| `total_weeks` | 整数，`1..53` |
+| `lessons` | 必须存在（不能为 `null`），可为空数组；每项见下 |
+| `exams` | 必须存在（不能为 `null`），可为空数组；每项见下 |
+
+`lessons[]`：
+
+| 字段 | 约束 |
+|---|---|
+| `id` | 非空字符串，在 `lessons` 内唯一 |
+| `name` | 非空字符串 |
+| `room` | 字符串（可为空） |
+| `weekday` | 整数，`1..7`（周一为 1） |
+| `start_period` | 整数，`1..12` |
+| `end_period` | 整数，`1..12`，且不小于 `start_period` |
+| `weeks` | 非空数组，元素为 `1..total_weeks` 的整数且不重复 |
+
+`exams[]`：
+
+| 字段 | 约束 |
+|---|---|
+| `id` | 非空字符串，在 `exams` 内唯一 |
+| `course` | 非空字符串 |
+| `room` | 字符串（可为空） |
+| `start` | RFC3339 时间 |
+| `end` | RFC3339 时间，且晚于 `start` |
+
+示例：
+
+```json
+{
+  "term": "202601",
+  "term_label": "2026-2027 第一学期",
+  "start_date": "2026-09-07",
+  "total_weeks": 20,
+  "lessons": [
+    {
+      "id": "manual-1",
+      "name": "高等数学",
+      "room": "教3-201",
+      "weekday": 1,
+      "start_period": 1,
+      "end_period": 2,
+      "weeks": [1, 2, 3, 4, 5, 6, 7, 8]
+    }
+  ],
+  "exams": [
+    {
+      "id": "exam-1",
+      "course": "大学物理",
+      "room": "教2-101",
+      "start": "2026-12-16T09:00:00+08:00",
+      "end": "2026-12-16T11:00:00+08:00"
+    }
+  ]
+}
+```
+
+本地验证（服务只监听回环地址时）：
+
+```bash
+curl -sS -X PUT http://127.0.0.1:8787/v1/timetable \
+  -H "Authorization: Bearer $(cat secrets/upload.token)" \
+  -H "Content-Type: application/json" \
+  --data-binary @timetable.json
+```
+
+### 令牌与 HTTPS
+
+- `upload.token` / `upload.token_file`（或环境变量 `DOTD_UPLOAD_TOKEN`）至少 **16 位可见 ASCII 字符，且不能包含空白**；
+  建议直接用 `openssl rand -hex 32` 生成 64 位十六进制令牌；
+- 令牌只通过 `Authorization: Bearer` 发送，不要放进 URL、日志或仓库；文件权限建议 `0600`；
+- `upload.listen` 默认 `127.0.0.1:8787`（可用 `DOTD_UPLOAD_LISTEN` 覆盖）。**不要把 8787 直接暴露到公网**；
+  默认只监听回环，由同机 HTTPS 反向代理转发；
+- App 只填写 HTTPS 根地址（例如 `https://dot.example.com`，可带路径，末尾斜杠自动忽略；不能含账号、查询串或片段，也不要直接写 `/v1/timetable`）和令牌。
+
+Caddy（自动 HTTPS）示例：
+
+```caddy
+dot.example.com {
+    reverse_proxy 127.0.0.1:8787
+}
+```
+
+Nginx 示例（证书路径按实际替换）：
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name dot.example.com;
+    ssl_certificate     /etc/letsencrypt/live/dot.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/dot.example.com/privkey.pem;
+    client_max_body_size 2m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_set_header Host $host;
+        proxy_set_header Authorization $http_authorization;
+    }
+}
+```
+
+防火墙只需放行 443（反向代理）；8787 保持在 `127.0.0.1`。
 
 ## 快速开始
 
@@ -56,40 +186,52 @@ Quote/0 是 2.66 吋、296×152、黑白双色的电子墨水屏，内容由 Dot
 cd server
 cp config.example.yaml config.yaml
 mkdir -p secrets
-printf '%s' '教务密码' > secrets/jxfw.pass   # 不要带换行
+printf '%s' "$(openssl rand -hex 32)" > secrets/upload.token
 printf '%s' 'Dot API 密钥' > secrets/dot.key
-chmod 600 config.yaml secrets/*.pass secrets/*.key
+chmod 600 config.yaml secrets/upload.token secrets/dot.key
 ```
 
-`config.yaml` 里至少填 `jxfw.username`、`dot.device_id`；`holidays.yaml` 只放法定节假日，
-寒暑假会自动按学期最后一场考试推算（改完都需重启服务）。
+`config.yaml` 中至少填 `dot.device_id`，并配置上传令牌（`upload.listen` 默认即 `127.0.0.1:8787`）：
 
-### 3. 三步验证
+```yaml
+upload:
+  listen: "127.0.0.1:8787"          # 也可用 DOTD_UPLOAD_LISTEN
+  token: ""                         # 也可用 DOTD_UPLOAD_TOKEN；建议留空改用 token_file
+  token_file: "./secrets/upload.token"
 
-```bash
-go run ./cmd/dotd -config config.yaml render --html card.html   # 看布局（先用缓存或空数据）
-go run ./cmd/dotd -config config.yaml sync                      # 真登录一次教务
-go run ./cmd/dotd -config config.yaml push --dry-run            # 只渲染，不打扰设备
-go run ./cmd/dotd -config config.yaml push                      # 真的推到屏幕
+dot:
+  device_id: "QT0-XXXXXXXX"
+  api_key_file: "./secrets/dot.key"
 ```
 
-`render --html` 生成的 HTML 用浏览器打开即可，宽度就是 296px；它不是设备渲染器（字体是系统的），
-但足够判断「内容会不会溢出、主次对不对」。
+`upload.token` 与 `upload.token_file` 二选一（文件末尾换行会被去掉）；`DOTD_UPLOAD_TOKEN` 会覆盖配置里的
+`upload.token` 并忽略 `token_file`。`holidays.yaml` 只放法定节假日，寒暑假按上传的学期表自动推算
+（改完配置需重启服务）。**新版不再有 `jxfw` 配置块，也不要再配置 `GDUT_USERNAME` / `GDUT_PASSWORD`。**
 
-### 4. 常驻
+### 3. 启动并上传验证
+
+先在终端 A 启动常驻进程（监听 `upload.listen`，默认 `127.0.0.1:8787`）：
 
 ```bash
 go run ./cmd/dotd -config config.yaml run
 ```
 
-`run` 会：启动时补推 → 每 30 秒检查一次时间段 → 到点推送 → 每 `refresh_hours` 小时同步一次教务。
-按 `Ctrl+C` 退出。
-
-登录相关的问题先跑诊断命令，它会逐步打印跳转（票据已脱敏），不打印任何凭据：
+再在终端 B 上传学期表（App「我的 → 墨水屏推送」填 HTTPS 根地址和令牌后开启保存，或本地用上面的 `curl`），然后验证：
 
 ```bash
-dotd -config config.yaml debug-login
+go run ./cmd/dotd -config config.yaml check                  # 检查配置、缓存与上次推送状态
+go run ./cmd/dotd -config config.yaml render --html card.html  # 看 296×152 布局
+go run ./cmd/dotd -config config.yaml push --dry-run         # 只渲染，不打扰设备
+go run ./cmd/dotd -config config.yaml push                   # 真的推到屏幕（也可加 --force）
 ```
+
+> `run` 运行期间上传内容有变化时，调度器会按内容去重并**可能立即推送到真机**；只想先看布局时先用
+> `render`/`push --dry-run`。`render --html` 的 HTML 宽度是 296px，不是设备渲染器但足够检查溢出与主次。
+> `push` 只用本地缓存（不再同步教务），`--dry-run` 不请求 Dot、不改状态，`--force` 忽略指纹强制推送。
+
+### 4. 常驻
+
+`run` 即常驻入口：同时启动上传 HTTP 服务（`upload.listen`，默认 `127.0.0.1:8787`）和调度循环；上传变化只触发按内容去重的检查/推送，不改动 `schedule.times` 的定时计划，细节见「推送行为」。按 `Ctrl+C` 退出。
 
 ## 部署
 
@@ -103,51 +245,74 @@ scp bin/dotd-linux-arm64 pi@raspberry:/tmp/dotd
 ssh pi@raspberry 'sudo install -m 755 /tmp/dotd /opt/gdutdot/dotd'
 ```
 
-然后：
+然后创建运行用户、目录与凭据（`state` 必须归 `dotd` 可写；配置文件归 `dotd` 可读），再启动：
 
 ```bash
-sudo mkdir -p /opt/gdutdot/secrets /opt/gdutdot/state /etc/dotd
-sudo cp config.example.yaml /opt/gdutdot/config.yaml
-sudo cp holidays.yaml /opt/gdutdot/holidays.yaml
-sudo install -m 600 /dev/null /etc/dotd/jxfw.pass && sudo editor /etc/dotd/jxfw.pass
-sudo install -m 600 /dev/null /etc/dotd/dot.key   && sudo editor /etc/dotd/dot.key
+id dotd >/dev/null 2>&1 || sudo useradd --system --home-dir /opt/gdutdot --shell /usr/sbin/nologin dotd
+sudo install -d -o root -g dotd -m 750 /opt/gdutdot /opt/gdutdot/secrets
+sudo install -d -o dotd -g dotd -m 700 /opt/gdutdot/state
+sudo install -d -o root -g root -m 700 /etc/dotd
+sudo install -o root -g dotd -m 640 config.example.yaml /opt/gdutdot/config.yaml
+sudo install -o root -g dotd -m 644 holidays.yaml /opt/gdutdot/holidays.yaml
+sudo sh -c 'umask 077; printf "%s" "$(openssl rand -hex 32)" > /etc/dotd/upload.token'
+sudo install -m 600 /dev/null /etc/dotd/dot.key && sudo editor /etc/dotd/dot.key
 sudo cp deploy/dotd.service /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now dotd
-journalctl -u dotd -f
 ```
 
-`deploy/dotd.service` 用 systemd 的 `LoadCredential` 把密钥挂进 `/run/credentials/`，
-配置里用绝对路径引用即可，密码不会出现在 `ps` 或配置文件里：
+编辑 `/opt/gdutdot/config.yaml`（`sudo -e` 保留 `root:dotd 640`），填好 `dot.device_id` 并把凭据路径指向
+systemd 凭据目录（`deploy/dotd.service` 已用 `LoadCredential` 挂载）：
+
+```ini
+LoadCredential=upload.token:/etc/dotd/upload.token
+LoadCredential=dot.key:/etc/dotd/dot.key
+```
 
 ```yaml
-jxfw:
-  password_file: "/run/credentials/dotd.service/jxfw.pass"
+upload:
+  token_file: "/run/credentials/dotd.service/upload.token"
 dot:
   api_key_file: "/run/credentials/dotd.service/dot.key"
 ```
 
-### 无 sudo 的用户级部署（已验证：树莓派 Debian 13 / aarch64）
+确认用户、目录权限、`state` 可写且凭据文件存在后再启动：
+
+```bash
+sudo systemctl daemon-reload && sudo systemctl enable --now dotd
+journalctl -u dotd -f
+```
+
+同机反向代理负责 HTTPS（见上文），`upload.listen` 保持默认 `127.0.0.1:8787` 即可；迁移时保留旧
+`state/` 并确认仍归 `dotd:dotd` 可写。
+
+### 无 sudo 的用户级部署
 
 如果机器上已经开了 `loginctl enable-linger $USER`，可以用用户级 systemd，全程不需要 sudo：
 
 ```bash
-make build-arm64 && scp bin/dotd-linux-arm64 pi:~/gdutdot/dotd
-# 远端
+make build-arm64
+ssh pi@raspberry 'mkdir -p ~/gdutdot'
+scp bin/dotd-linux-arm64 pi:~/gdutdot/dotd
+# 远端（确保 ~/gdutdot/config.yaml 与 holidays.yaml 已就位）
 mkdir -p ~/gdutdot/{state,secrets} ~/.config/systemd/user
+chmod 700 ~/gdutdot/secrets ~/gdutdot/state
+cp config.example.yaml ~/gdutdot/config.yaml
+cp holidays.yaml ~/gdutdot/holidays.yaml
 cp deploy/dotd.user.service ~/.config/systemd/user/dotd.service
-printf '%s' '教务密码' > ~/gdutdot/secrets/jxfw.pass
+printf '%s' "$(openssl rand -hex 32)" > ~/gdutdot/secrets/upload.token
 printf '%s' 'Dot 密钥' > ~/gdutdot/secrets/dot.key
 chmod 600 ~/gdutdot/secrets/*
 chmod 700 ~/gdutdot/secrets
-~/.local/bin/dotd -config ~/gdutdot/config.yaml sync   # 先手动验一次登录
+# 在 ~/gdutdot/config.yaml 配置 upload.token_file: "./secrets/upload.token"
+# 和 dot.api_key_file: "./secrets/dot.key"
+~/gdutdot/dotd -config ~/gdutdot/config.yaml check
 systemctl --user daemon-reload
 systemctl --user enable --now dotd
 systemctl --user status dotd
 ```
 
-配置里的 `password_file` / `api_key_file` 用绝对路径。没有 linger 时服务只在你登录期间运行。
-
-单元把 stdout/stderr 同时写进 `~/gdutdot/dotd.log`（普通用户读不到自己的 journal）：
+配置里的 `upload.token_file` / `dot.api_key_file` 用绝对路径（或用相对配置文件目录的 `./secrets/...`）。
+没有 linger 时服务只在你登录期间运行。用户级单元把 stdout/stderr 同时写进 `~/gdutdot/dotd.log`
+（普通用户读不到自己的 journal）：
 
 ```bash
 tail -f ~/gdutdot/dotd.log
@@ -155,9 +320,23 @@ tail -f ~/gdutdot/dotd.log
 
 ### VPS（Docker）
 
+镜像以 distroless nonroot 运行；按普通用户准备文件，并让容器使用宿主机 UID/GID，避免挂载的 `0600` 配置读不到或 `state` 写不进：
+
 ```bash
+cd server
+cp config.example.yaml config.yaml   # 填 dot.device_id 与 upload.token_file: "./secrets/upload.token"
+mkdir -p secrets state
+printf '%s' "$(openssl rand -hex 32)" > secrets/upload.token
+printf '%s' 'Dot 密钥' > secrets/dot.key
+chmod 600 config.yaml secrets/upload.token secrets/dot.key
+chmod 700 secrets state
+
+# 普通用户执行，不要 sudo；--user 保证容器 UID/GID 与宿主机目录属主一致
 docker build -f deploy/Dockerfile -t gdutdot .
 docker run -d --name dotd --restart=always \
+  --user "$(id -u):$(id -g)" \
+  -p 127.0.0.1:8787:8787 \
+  -e DOTD_UPLOAD_LISTEN=0.0.0.0:8787 \
   -v "$PWD/config.yaml:/app/config.yaml:ro" \
   -v "$PWD/holidays.yaml:/app/holidays.yaml:ro" \
   -v "$PWD/secrets:/app/secrets:ro" \
@@ -165,23 +344,68 @@ docker run -d --name dotd --restart=always \
   gdutdot -config /app/config.yaml run
 ```
 
-镜像基于 `distroless/static`，时区数据编译进二进制（`time/tzdata`），容器里不需要额外安装。
-只需要出站 443（`dot.mindreset.tech`、`jxfw.gdut.edu.cn`、`authserver.gdut.edu.cn`），不需要开放任何端口。
+若文件/目录已由 root 创建，先 `sudo chown -R "$(id -u):$(id -g)" config.yaml holidays.yaml secrets state`。
 
-> 服务**不读** `HTTP(S)_PROXY` 环境变量，默认直连。家里跑着 Clash/VPN 时，环境代理会让教务请求
-> 从境外出口回来，被学校 WAF 判成 `403`；需要代理时在配置里显式写 `network.proxy`。
+- **只向宿主机回环暴露端口**：`-p 127.0.0.1:8787:8787`，不要写成 `-p 8787:8787`；公网只暴露反代的 443；
+- 容器内必须显式监听 `0.0.0.0:8787`（示例已用 `DOTD_UPLOAD_LISTEN=0.0.0.0:8787`，或写进 `upload.listen`），
+  否则默认的 `127.0.0.1` 在容器内无法被端口映射访问；宿主机上仍只绑定 `127.0.0.1`；
+- 密钥优先用只读挂载的 `./secrets/upload.token`（`config.yaml` 写 `upload.token_file: "./secrets/upload.token"`）；
+  若使用 `DOTD_UPLOAD_TOKEN` 请走 `--env-file`，不要留在 shell 历史里；
+- 镜像基于 `distroless/static`，时区数据编译进二进制（`time/tzdata`），容器里不需要额外安装；
+- 出站需能访问 `dot.mindreset.tech` 的 TCP 443（另需 DNS 解析），不需要再访问学校域名；宿主机入站只需对公网开放 HTTPS 反向代理的 443，8787 仅绑定 `127.0.0.1`，不要向公网开放。
+
+> 服务**不读** `HTTP(S)_PROXY` 环境变量，默认直连。需要代理时在配置里显式写 `network.proxy`。
+
+### 从旧版（服务端登录教务）迁移
+
+旧版会在服务器保存教务账号密码并定时登录 jxfw。升级到本版本后服务端不再访问教务，迁移时清理旧凭据即可：
+
+1. 停止服务：`sudo systemctl stop dotd`（用户级为 `systemctl --user stop dotd`）；
+2. 删除旧教务凭据与配置：
+   - 删除 `/etc/dotd/jxfw.pass`、`/opt/gdutdot/secrets/jxfw.pass`（或旧版 `secrets/jxfw.pass`）；
+   - 从 `config.yaml` 删除整个 `jxfw:` 配置块（`username`、`password`、`password_file`、`term`、`start_date`、`refresh_hours`）；
+   - 删除环境/单元里的 `GDUT_USERNAME`、`GDUT_PASSWORD`、`GDUT_TERM`；
+   - 用户级部署删除 `~/gdutdot/secrets/jxfw.pass` 并清理同样的 `jxfw:` 配置/环境变量；
+3. 修改 systemd 单元（`/etc/systemd/system/dotd.service`）：
+
+   ```diff
+   -LoadCredential=jxfw.pass:/etc/dotd/jxfw.pass
+   +LoadCredential=upload.token:/etc/dotd/upload.token
+    LoadCredential=dot.key:/etc/dotd/dot.key
+   ```
+
+   按上文生成 `/etc/dotd/upload.token`（`0600`，无空白）并确认 `/opt/gdutdot/state` 仍归 `dotd:dotd` 可写：
+   `sudo chown -R dotd:dotd /opt/gdutdot/state`。
+
+   在 `config.yaml` 增加 `upload` 块（`listen` 默认 `127.0.0.1:8787`，systemd 下用
+   `token_file: "/run/credentials/dotd.service/upload.token"`），`dot`/`card`/`schedule`/`holidays`/`state`/`network`
+   配置可原样保留；
+4. **沿用旧 `state/cache.json`**：新版本可在磁盘上兼容读取旧快照，无需删除；旧缓存可继续用于 `render`/`push`，等 App 上传后再原子替换。
+   旧版缓存 JSON **不能原样作为 `PUT /v1/timetable` 请求体**（旧字段/未知字段会被拒绝），需由 App 或按本页格式重新生成后上传。
+   `state/state.json` 中的指纹、时段和待发送状态也可保留，避免重复推送；
+5. 启动并检查：
+
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl start dotd
+   journalctl -u dotd -f
+   /opt/gdutdot/dotd -config /opt/gdutdot/config.yaml check
+   ```
+
+   然后在 App「我的 → 墨水屏推送」填写新的 HTTPS 根地址与上面的令牌，开启并保存（立即上传一次）。
+   Docker 旧部署同理：删除 secrets 里的 `jxfw.pass`，更新挂载的 `config.yaml`（去掉 `jxfw`，加 `upload`），
+   保留 `state/` 卷，并用上面的 `-p 127.0.0.1:8787:8787` 重新启动容器；旧命令里的 `GDUT_*` 环境变量一并移除。
 
 ## 数据来源与规则
 
-| 数据 | 来源 | 规则 |
-|---|---|---|
-| 课表 | `xsgrkbcx!xsAllKbList.action` 的 `var kbxx` | 周次按 `zcs`、节次按 `jcdm2` 展开；同一 ID 去重 |
-| 开学日 | `xsgrkbcx!getKbRq.action?zc=1` | 取第 1 周周一；失败时用考试周次反推；再失败用 `jxfw.start_date` |
-| 总周数 | 课表里出现过的最大周次（≤30） | 用于「第 N 周 / 学期结束」判定 |
-| 考试 | `xsksap!getDataList.action` | `ksrq` + `kssj`（`09:00--11:00`）→ 绝对时间，取最近一场未结束的 |
-| 假期 | `holidays.yaml` + 学期收尾 | 寒暑假按「最后一个安排」推算：最后一场考试结束日（没有考试时用最后一次课）；学期代码决定叫寒假还是暑假。法定节假日写在表里，和推算结果比谁先到 |
+| 数据 | 规则 |
+|---|---|
+| 课表 | 按 `weekday`、`start_period..end_period`、`weeks` 展开当日课程；节次时间与 App 默认一致（1–12 节） |
+| 学期 | 第 1 周按 `start_date` 所在周的周一计算；`total_weeks` 判定「第 N 周 / 学期结束」 |
+| 考试 | 取最近一场未结束的考试，`exams` 可为空 |
+| 假期 | 寒暑假按「最后一个安排」推算：最后一场考试结束日（没有考试时用最后一次课）；`term` 末两位 `02` 叫暑假，否则叫寒假。法定节假日写在 `holidays.yaml` 里，和推算结果比谁先到 |
 
-学期代码按 App 的规则从日期推算（8 月后算新学年第一学期），也可以在配置里写死。
+请求是单用户全量学期表，服务端不做合并/增量推断。
 
 **卡片不会说谎**：页眉永远是完整日期（`12/11 周五`），左下角是本次推送时间，
 所以即使某天没推成功，也能一眼看出屏幕上是哪一天的内容。
@@ -189,70 +413,88 @@ docker run -d --name dotd --restart=always \
 ## 推送行为
 
 - **调度**：每天 `schedule.times` 各推一次；进程在时间段之后启动会补推（`catch_up`）；
-  同一时段只推一次，跨天自动清理旧记录；
+  设置 `catch_up: false` 时只跳过启动时已过的时段，同进程后续 tick 不会再把它们当成到期任务，未来时段和次日时段照常，运行中失败的时段仍会重试；
+  同一时段只推一次，跨天自动清理旧记录；上传变化不会取消或打乱定时推送；
+- **变化补偿**：学期表变化触发的推送会先持久化待发送标记；推送到设备成功或内容指纹未变跳过后清除，失败则保留并在后续 tick、缓存命中或进程重启后补偿；
+- **状态落盘**：远端推送成功但状态文件写盘失败会返回/暴露错误，进程内仍记住已确认指纹与时段并优先补写，避免重复推送；DryRun 不请求远端也不改写状态；
 - **去重**：内容指纹（日期/周次/课程/考试/假期，不含「更新时间」）不变就不发请求；
   指纹还包含 `canvas.LayoutVersion`，改了版面记得把它 +1，否则老屏幕不会自动重绘（或手动 `push --force`）；
 - **刷新**：`task_type: loop` 时带 `refreshNow`，设备在线会立刻刷新；固定列表按设备的固定排程显示；
 - **限速**：命中 429 会按 `Retry-After` 等待后重试（最多 `max_attempts` 次）；
-- **失败**：401/404 立即停止并写入 `state.last_error`，不会无用重试；同步失败时沿用上次缓存继续推。
+- **失败**：401/404 立即停止并写入 `state.last_error`，不会无用重试；上传校验失败保留旧学期表，缓存继续可用。
 
 ## 安全
 
-- 服务只需要**读**教务数据、**写**一张卡片，不写回 App、不改设备设置；
-- 密码与 Dot 密钥支持环境变量或 0600 文件，日志里不打印任何凭据；
-- 建议单独建一个只读用途的 Dot 密钥，泄露时可在 App 里一键删除；
-- 这个服务把「学校密码」搬到了常开机器上，这是与 App「不依赖自建服务端」原则的**显式偏离**：
-  只建议在自己的树莓派 / NAS / VPS 上给自己用，不要做成多用户托管。
+- 服务只接收上传的课表并**写**一张 Dot 卡片，不登录教务、不写回 App、不改设备设置；
+- 不保存学校密码；只需保管上传令牌与 Dot API 密钥（0600 文件 / 环境变量 / systemd `LoadCredential`），日志不打印；
+- 上传接口默认只监听 `127.0.0.1:8787`，通过 HTTPS 反向代理供 App 访问；不要把 8787 暴露到公网；
+- 建议为该服务单独创建具备画板写入权限的 Dot API 密钥，泄露时可在 App 里一键删除；仅单用户自托管，不要做多用户托管。
 
 ## 故障排查
 
 | 现象 | 原因 / 处理 |
 |---|---|
-| `该账号需要滑块验证码` | 教务对陌生 IP 要求滑块。先在浏览器登录一次，或换到常用网络；服务无法绕过 |
-| `统一认证已通过，但教务未建立会话` | 票据交换没走完或教务要求二次验证；先跑 `dotd debug-login` 看每一跳，再在浏览器登录一次 |
-| 登录/同步返回 `403` | 出站走了代理或 VPN。检查 `network.proxy` 是否为空，以及服务进程环境里有没有代理变量 |
-| `统一认证页面结构已变化` | 学校改了登录页字段，需要更新 `internal/jxfw/cas.go` |
-| `401` | Dot 密钥被删除或复制时多了空格；重新生成并更新 `dot.api_key_file` |
-| `404` | 设备序列号不对，或设备列表里还没有「画板 API」内容 |
-| 屏幕内容不更新 | 先看 `dotd check` 的「上次推送」与「上次错误」；再看是不是内容指纹没变（真的没变化） |
+| 启动报 `缺少 upload token` / `至少需要 16 个...` | 配置 `upload.token` / `upload.token_file` / `DOTD_UPLOAD_TOKEN`，按「令牌与 HTTPS」检查长度与字符 |
+| 上传返回 `401` | 令牌不匹配或缺少 `Authorization: Bearer <token>`；检查 App 里填的令牌与服务端文件/环境变量一致 |
+| 上传返回非 200 | 对照「上传接口」检查 `PUT /v1/timetable`、`Content-Type: application/json`、≤2MiB、必填数组与字段约束 |
+| 连接被拒绝 / 反代 502 | 服务未启动，或反代指向的 `127.0.0.1:8787` 与 `upload.listen` 不一致；容器内需监听 `0.0.0.0:8787` 且端口映射仅绑定宿主机 `127.0.0.1` |
+| `dotd check` 显示「尚未上传学期表」 | 尚未配置/启用 App 的墨水屏推送；在 App 开启保存，或本地用 curl 上传一份合法学期表 |
+| 上传成功但屏幕不更新 | 先看 `dotd check` 的「上次推送」与「上次错误」；可能内容指纹未变（真的没变化），或用 `--force` 仅重推当前缓存 |
+| `401`（推送到 Dot） | Dot 密钥被删除或文件带多余空白；重新生成并更新 `dot.api_key_file` |
+| `404`（推送到 Dot） | 设备序列号不对，或设备列表里还没有「画板 API」内容 |
 | 字迹发糊 | 1-bit 屏上描边字体在 10–12px 会糊；确认 `card.font` 为 `hybrid` 或 `pixel`，改完 `push --force` |
 | 时间差 8 小时 | 容器时区问题；已内置 tzdata，确认 `timezone: Asia/Shanghai` 且配置被读到 |
 | 电池供电时更新慢 | 设备睡眠时内容先存云端，醒来才取；属正常行为，见 Dot 文档「时间机制」 |
 
 ## 与 App 的关系
 
-- **App 仍是主入口**：登录、成绩、图书馆、选课、停课/调课、手写课程都还在 App 里；
-- **这个服务看不到 App 的本地改动**：手动添加的课程、单周停课/调课、手动日程、墓碑删除都不会同步到这里；
-  卡片只反映 jxfw 的原始课表；
-- 反过来，服务也不会改写 App 的数据，两边互不影响；
+- **App 是唯一数据源**：登录、成绩、图书馆、选课、停课/调课、手写课程都还在 App 里；
+  服务端只保存 App 上传的**当前学期**表，内容包含手动课程、停课/调课/补课与考试，
+  **不包含**其它普通日程、备注、教务账号密码/Cookie/Token；
+- **客户端入口与触发**：「我的 → 墨水屏推送」默认关闭；填写 HTTPS 根地址和令牌（令牌独立保存于系统 Asset Store）；
+  启用并保存时立即上传一次，支持手动重传；App 启动、本地课表变化、后台同步后会自动去重上传本地当前学期；
+  相同内容不重复传输，失败不破坏服务端旧缓存；关闭开关或清除配置只停止手机上传，服务端仍会按已存表定时推送；
+- 服务端不会改写 App 的数据，两边互不影响；
+- 服务端无法主动读取教务；教务课表变动需要 App 先同步到本地，再由 App 上传到服务端；
 - 如果只想「手机开着就顺手更新一下」，App 内置的卡片快照（`WidgetSnapshotService`）已经覆盖了那个场景。
 
 ## 已知限制
 
-- 教务要求验证码/短信验证时，需要人工介入一次；
-- 卡片是静态快照，设备端不计算任何数字，所有倒计时都是推送那一刻的值；
-- 固定列表（`task_type: fixed`）在 API 里不能携带位置，多条同类型内容时会更新第一条；
-- 没有多用户、没有数据库、没有 Web 界面——这三件事如果需要，应该另起一个服务，而不是把它撑大。
+- 服务端不登录教务、**不会主动抓取**学校课表；App 未上传或上传失败时保留上一份快照（旧 `cache.json` 仅可在磁盘沿用）；
+- 只支持单用户、单 token；没有多用户、数据库和 Web 界面；
+- 卡片是静态快照，倒计时都是推送那一刻的值；固定列表（`task_type: fixed`）多条同类型内容时只更新第一条；
+- 服务默认 HTTP 仅监听回环，公网访问必须自行配置 HTTPS 反向代理；客户端只接受 HTTPS 根地址；
 
 ## 目录结构
 
 ```
 server/
-├── cmd/dotd/               # CLI：run / sync / push / render / devices / check
-├── internal/config/        # YAML + 环境变量，路径解析
-├── internal/jxfw/          # CAS 登录、jxfw 接口、解析、同步
+├── cmd/dotd/               # CLI：run / push / render / devices / check
+├── internal/config/        # YAML + 环境变量，upload token 校验、路径解析
 ├── internal/engine/        # 周次、当日课程、下一场考试、学期结束
 ├── internal/holiday/       # 校历假期表
 ├── internal/card/          # 快照 → 卡片视图（截断、倒计时、空状态）
 ├── internal/canvas/        # 296×152 的 Canvas API 载荷与指纹
 ├── internal/dot/           # Dot OpenAPI 客户端（429/401/404 分类）
-├── internal/service/       # 调度、去重、重试、状态
+├── internal/service/       # 调度、去重、重试、状态与上传接口
 ├── internal/store/         # 缓存与状态文件（原子写）
 ├── internal/preview/       # HTML 预览
 ├── deploy/                 # systemd unit、Dockerfile
 ├── config.example.yaml
 └── holidays.yaml
 ```
+
+## 离线检查
+
+```bash
+cd server
+go test ./...                # 配置/令牌、推送状态与调度测试，不访问真实教务或 Dot
+go test -count=1 -race ./...
+go vet ./...
+gofmt -l .                   # 应无输出
+```
+
+测试不访问真实教务、Dot 或网络；App 侧的离线套件与提交后检查见仓库根目录 [`AGENT.md`](../AGENT.md)。
 
 开发：
 

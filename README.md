@@ -9,7 +9,7 @@
 课表 · 日历 · 校园服务 · 图书馆 · 成绩 · 空教室 · 选课
 
 [![HarmonyOS NEXT](https://img.shields.io/badge/HarmonyOS-NEXT-0A59F7?logo=harmonyos&logoColor=white)](https://developer.huawei.com/consumer/cn/harmonyos/)
-[![API](https://img.shields.io/badge/API-23%2B-2FB89A)](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/)
+[![API](https://img.shields.io/badge/API-26%2B-2FB89A)](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/)
 [![Version](https://img.shields.io/badge/version-1.2.0-black)](https://github.com/sseaan/GDUT-Helper/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 [![Build unsigned HAP](https://github.com/sseaan/GDUT-Helper/actions/workflows/build-unsigned.yml/badge.svg)](https://github.com/sseaan/GDUT-Helper/actions/workflows/build-unsigned.yml)
@@ -27,10 +27,10 @@
 - 校园新闻、校园卡、图书借阅、校园网余额集中查看；
 - 选课助手：查可选课程、课表冲突预检、定时抢课与结果通知；
 - 内置图书馆 OPAC，可查看当前借阅和可借额度，并按书名/作者/索书号/ISBN 检索馆藏；
-- 不依赖自建服务端，账号密码只保存在系统安全存储。
+- 核心功能不依赖自建服务端，账号密码只保存在系统安全存储；可选墨水屏推送需自建 `server/`。
 
 > 当前版本：`1.2.0`<br>
-> 最低兼容：HarmonyOS 6.1.0（API 23）<br>
+> 最低兼容：API 26（HarmonyOS SDK 26.0.0）<br>
 > 开发/测试环境：API 26 / Mate 80 Pro Max 模拟器 / SGT-AL10
 
 ## 功能
@@ -41,7 +41,7 @@
 | **课表** | 周课表、单周停课/调课、手动课程、考试/日程、课程详情 |
 | **日历** | 月视图 / 周视图、课程与考试标记、日期高亮移动、新建课程/日程 |
 | **校园** | 校园新闻、成绩/GPA、体测、空教室、更多服务（校园数据、图书馆 OPAC 与馆藏检索、选课助手、电费查询 Beta） |
-| **我的** | 姓名/头像、扫码入口、主题模式、三套主题色、沉浸光感强度、本地通知、数据备份 |
+| **我的** | 姓名/头像、扫码入口、主题模式、三套主题色、沉浸光感强度、本地通知、数据备份、墨水屏推送（默认关闭） |
 
 其他能力：
 
@@ -56,7 +56,7 @@
 - 电费查询（Beta）：宿舍电表余额与月账单，接口由电表服务商提供，默认关闭并需确认免责声明；
 - 沉浸光感：跟随系统 / 精致 / 柔和 / 流畅；
 - 桌面课程卡片与今日卡片；
-- 可选墨水屏服务（`server/`）：独立 Go 服务，把今日课程、考试与假期推送到 Dot. Quote/0；
+- 可选墨水屏推送（自建 `server/`）：在「我的 → 墨水屏推送」填写 HTTPS 根地址和令牌后，客户端上传当前学期表（含手动课程、停课/调课、考试）；Go 服务端定时渲染并推送到 Dot. Quote/0，默认关闭，服务端不保存教务账号密码；
 - GitHub Actions 构建 unsigned HAP，下载后本地签名再侧载。
 
 ## 截图
@@ -84,7 +84,7 @@
 ### 环境
 
 - DevEco Studio 6.1 或更高版本
-- HarmonyOS SDK API 23+（当前开发使用 API 26）
+- HarmonyOS SDK API 26+（当前开发使用 API 26）
 - 已配置 HarmonyOS 模拟器或真机
 
 ### 本地构建
@@ -114,7 +114,8 @@ hdc install -r entry/build/default/outputs/default/entry-default-signed.hap
 1. 打开「我的 → 登录教务系统」完成统一认证；
 2. 在同步页选择当前学期，预览后导入课表；
 3. 可选开启系统日历同步、本地通知、桌面卡片；
-4. 在「我的 → 外观」调整主题色、光感强度和页面动效。
+4. 在「我的 → 外观」调整主题色、光感强度和页面动效；
+5. 可选：在「我的 → 墨水屏推送」配置自建 `server/` 的 HTTPS 根地址和令牌，启用后自动上传当前学期表。
 
 ## 构建
 
@@ -154,6 +155,7 @@ entry/src/main/ets/
 
 - 账号密码仅保存在系统 Asset Store；
 - 密码、Cookie、JWT、ticket、验证码不写入日志、Preferences、RDB 或备份；
+- 墨水屏推送默认关闭；开启后仅向用户填写的 HTTPS 服务上传当前学期表（手动课程、调停课、考试和学期信息，不含其它日程、备注或教务凭据），令牌独立保存在系统 Asset Store、不进入日志或备份；
 - 备份不包含登录凭据、系统日历映射；
 - 文件导入/导出通过系统文件选择器，不申请宽泛存储权限；
 - 本地通知内容仅在设备本地生成；
@@ -171,6 +173,7 @@ entry/src/main/ets/
 | [`docs/CALDAV.md`](docs/CALDAV.md) | CalDAV / Radicale 实测矩阵与实现约定 |
 | [`docs/API_EXPLORATION.md`](docs/API_EXPLORATION.md) | 教务/空教室/体测接口调研 |
 | [`docs/SIGNING.md`](docs/SIGNING.md) | 签名与侧载说明 |
+| [`server/README.md`](server/README.md) | 墨水屏推送服务：上传接口、部署与迁移 |
 
 ## 致谢
 
