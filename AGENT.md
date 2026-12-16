@@ -2,7 +2,7 @@
 
 > 本文合并了原 `PLAN.md` 与 M0–M6 阶段性文档，作为后续开发、发版和长期维护的统一入口。
 > 应用名：**工大助手**；包名：`com.gduthelper.app`；当前版本：**1.2.0**。
-> 最低兼容：HarmonyOS 6.1.0(23)；当前测试环境：Mate 80 Pro Max 模拟器 / SGT-AL10 真机（API 26）。
+> 最低兼容：API 26（HarmonyOS SDK 26.0.0）；当前测试环境：Mate 80 Pro Max 模拟器 / SGT-AL10 真机（API 26）。
 
 ## 1. 项目目标
 
@@ -12,7 +12,7 @@
 - 本地保存课表、日程、提醒和系统日历；
 - 查询成绩/GPA、体测成绩和空教室；
 - 支持 JSON 备份恢复、ICS 导出、ICS/XLSX 导入；
-- 不依赖自建服务端，不在线同步账号数据。
+- 核心功能不依赖自建服务端，不在线同步账号数据；可选墨水屏推送仅把当前学期表上传到用户自建的 `server/`。
 
 核心原则：
 
@@ -35,7 +35,7 @@
 | M6 维护/发版 | 1.1.0 发布准备 | 主题色/材质档位、本地通知、ICS 导出、unsigned CI、发版文档 |
 | M7 选课助手 | 功能完成，待真实选课时段验证 | 课程查询、冲突预检、抢课队列、定时提交、运行日志 |
 | M8 校园服务增强 | 真机验收通过 | 扫码入口、馆藏检索与书目详情、电费查询（Beta）、CalDAV 课表镜像、校园数据卡片改版 |
-| M9 墨水屏服务 | 服务端完成，待真机联调 | `server/` 独立 Go 服务：jxfw 原生同步、296×152 画板卡片、定时推送与去重 |
+| M9 墨水屏服务 | 改造进行中，待真机/联调验收 | 客户端上传当前学期表（手动课程/调停课/考试）到独立 Go 服务，服务端定时推送 296×152 画板卡片、内容去重与失败补偿 |
 
 ### 当前发版状态
 
@@ -89,6 +89,7 @@ entry/src/main/ets/
 │   ├── calendar/                     # 系统日历
 │   ├── selection/                    # 选课：客户端、解析、时钟、引擎、持久化
 │   ├── sync/                         # 同步策略与设置
+│   ├── dot/                          # 墨水屏推送：上传当前学期表到自建服务
 │   └── widget/                       # 卡片快照
 ├── state/                            # TimetableState、SelectionState、外观、显示设置
 └── resources/                        # 中文文案、图标、卡片配置
@@ -124,6 +125,18 @@ jxfw:<term>:<kcrwdm>-<weekday>-<start>-<end>
 
 必须包含时段，否则同一课程任务的多时段会被合并。
 
+事务与迁移边界：
+
+- 批量写入统一走 `Database.transaction`（`createTransaction / commit / rollback`），失败保留原始错误；
+  打开数据库失败会清除 `opening` Promise，允许进程内重试；
+- 迁移先查 `PRAGMA table_info` 再补列，建表用 `IF NOT EXISTS`，版本推进可重入，中断后重跑不会重复加列；
+- 仓储/选课仓储方法接受可选 `tx`，同一批操作共享同一事务；未传 `tx` 的单条操作按原路径执行，
+  `ensureSemesterForTerm / createSemester / setCurrentSemester` 未传 `tx` 时自行包事务；
+- 事务边界：全量同步=学期创建/切换+课程增改删+考试+开学日/总周数；按周同步=该周 `SYNC` 例外重建+授课内容/调课；
+  ICS/XLSX 导入=学期复核+批内/库内去重+写入；备份恢复/清空=课表与选课相关表；网络请求、预览和差异计算都在事务外；
+- 提交后的偏好、缓存、系统日历、提醒、卡片刷新与 CalDAV 推送不在数据库事务内，失败不回滚已提交数据；
+  恢复/清空附属步骤逐项执行并返回失败列表，可只重试失败步骤。
+
 ## 5. 功能实现
 
 ### 5.1 教务登录与同步
@@ -134,9 +147,15 @@ jxfw:<term>:<kcrwdm>-<weekday>-<start>-<end>
 - 登录后从 `xjkpxx`/欢迎页抓取学生姓名，失败时可在“我的”手动编辑；
 - 同步页直接选择当前学期及前后各一学期，预览后自动创建/切换本地学期，无需先手动建学期；
 - 会话失效自动登录并重试；
-- 全量同步分 `preview` / `apply`，预览不写库；
+- 全量同步分 `preview` / `apply`，预览不写库；异常响应不折叠为空列表：
+  课表缺少 `kbxx`、字段/节次/周次/星期无效或有效课程为 0 时取消同步，不清理已有课程；
+  考试响应异常（`error`、`success` 非真、`total/rows` 不完整、重复或时间无效）时本次不更新并保留旧考试，给出警告；
+- 只有确认完整有效的教务考试快照才清理旧考试，且只删当前学期 `jxfw-exam:<term>:` 前缀的教务记录，
+  不影响 ICS/手动/其它学期；无效/异常快照不触发清理；
 - 二次同步幂等；用户删除的导入课程写墓碑；
-- 按周同步按“课程名 + 星期 + 节次”匹配，保留手动停课/调课；
+- 全量 `apply` 与学期创建/切换在同一事务内，事务内再核对学期代码；任一步失败整批回滚，保留原学期、旧课程和手动调整；
+  提交后的偏好刷新与 CalDAV 镜像失败不影响同步结果；
+- 按周同步按“课程名 + 星期 + 节次”匹配，保留手动停课/调课；抓取在事务外，例外重建与授课内容更新在事务内；
 - 课程内容 `sknrjj` 可选显示；授课内容只在「按周课表」接口稳定返回，
   全量同步依次抓 本周 → 下周 → 上周 → 第 1 周，按课程名+星期+节次（可退让到重叠/同名唯一）匹配，
   取第一个非空值；本周内容变化时同步更新本地 `content`；
@@ -150,9 +169,13 @@ jxfw:<term>:<kcrwdm>-<weekday>-<start>-<end>
 - 已结束课程淡灰显示（课表、今日、日历统一判断）；
 - 课程展示名去掉末尾的 `（1）` 等班级序号，存储名保持不变以稳定同步匹配；
 - 课程 Sheet：X 关闭、编辑、停课、调课、补课；
-- 日历月/周视图，月视图课程蓝点、考试红点；
-- 月视图 `ForEach` key 含月份/日期/数据数量，避免跨月复用旧格子；
+- 日历月/周视图，月视图课程蓝点、考试红点，红点与选中日列表统一走 `AgendaIndex`；
+- 教学周外考试与普通日程可见：`CalendarPage` 调用 `AgendaIndex.forCalendarDate`，课程仍限教学周，
+  考试/普通事件按 UTC 业务日期显示；`forDate` 保持原范围（学期外返回空），供系统日历/提醒/ICS 导出等沿用；
+- `CalendarPage` 快照更新时递增 `markerRevision` 并使 `AgendaIndex`/选中日缓存失效，月/周视图 `ForEach` key
+  含 `markerRevision`（及月份/日期/选中日），加载、同条数更新、换日后红点与选中日列表保持同步；
 - Agenda 统一课程、考试、日程。
+- 验收截图：[`docs/PHASE5_CALENDAR.jpg`](docs/PHASE5_CALENDAR.jpg)（左月视图、右周视图，合成数据）。
 
 ### 5.3 成绩、体测、空教室
 
@@ -165,6 +188,8 @@ jxfw:<term>:<kcrwdm>-<weekday>-<start>-<end>
   - 点击教室打开周课表 Sheet；
   - 灰色空闲、淡蓝课程、红色个人占用；
   - 番禺/揭阳校区可见；
+  - 占用缓存未命中不等于空闲：网络失败且无该日占用缓存时标记未就绪并提示“占用数据不可用”，
+    不生成“可选”列表；晚到/过期响应按请求序号丢弃；
   - jwcwx 字段 null-safe。
 
 ### 5.4 校园页
@@ -186,7 +211,7 @@ jxfw:<term>:<kcrwdm>-<weekday>-<start>-<end>
 - 队列：去重、排序、移除；`kcrwdm` 为提交键；
 - 抢课引擎（`SelectionEngine`）：静态单例 + AppStorage 快照，页面退出不影响运行；
   - 用响应头 `Date` 做服务器时钟校准（3 次采样取最小 RTT），按服务器时间到点触发；
-  - 分段休眠 + 末段 60ms 忙等，避免 `setTimeout` 漂移；
+  - 分段异步定时休眠（长等待分段、临近目标重查边界，`SelectionWait` 可取消），末段也用定时器、无忙等，避免早发与漂移；
   - 单线程顺序提交，间隔下限 300ms；按返回文案分类：满员继续、冲突/超限终止该门、已选视为成功、
     连续 20 次“不是选课时间”终止、连续 8 次网络失败终止、连续 6 次未知结果终止；
   - 硬上限：单次 30 分钟 / 2400 次请求；
@@ -247,7 +272,7 @@ GET  /electricbill        # 月账单（可选），读 billData 里的 ydl/ydje
   站点给的是上一个结算月（11 月查到的 `month` 是 `2026-10`），所以卡片标题用「月账单」而不是「本月用电」；
 - **不要先访问 `GET /?id=`**：那一步 302 到微信 OAuth，`maxRedirects: 0` 在设备上可能直接抛
   `2300047`，跟随又会卡在微信域名；实测 `POST /selectarea` 自己就下发 `connect.sid`，入口请求整段省略；
-- Cookie 手写维护：`HttpRequest.enableAutoCookie()` 是 API 26 的能力，项目最低兼容 API 23；
+- Cookie 手写维护：项目最低兼容 API 26（已支持 `HttpRequest.enableAutoCookie()`），仍手写 cookie jar；
   `response.cookies` 是 Netscape 格式，为空时退回 `Set-Cookie` 响应头，按 domain 过滤后自己拼 `Cookie` 头；
   没有 Cookie 时 `/meter_main` 返回 HTTP 500 + `errorApp`，所以这一步不能省；
 - 读数是服务端渲染的 Vue 模板，没有 JSON 接口，`ElectricParser` 只抽 `ref('...')` 与 `billData` 的键值对；
@@ -262,11 +287,16 @@ GET  /electricbill        # 月账单（可选），读 billData 里的 ydl/ydje
 - **一个事件一个资源**：Radicale 要求「一个资源一个组件」，整学期一个 ICS（多 VEVENT）会被 **400** 拒掉；
 - 资源名 `gdut-<stableHash(uid)>.ics`，UID 后缀用 `@gdut-helper-caldav`，
   与 ICS 导出的 `@gdut-helper` 区分开——否则用户把导出的 ICS 导入同一日历时，UID 冲突会让每次 PUT 都 409；
-- 本地索引 `filesDir/caldav_index.json`（`uid / name / hash`）：
+- 本地索引按「规范化集合地址 + 用户名」隔离为 `filesDir/caldav_index_<stableHash>.json`
+  （`uid / name / hash`，先写临时文件再替换）：
   - 只推新增和内容变化的，没变化的一次请求都不发；
   - 已消失的事件按索引逐条 DELETE，换学期/删课自然收敛；
+  - 旧版单个 `caldav_index.json` 无法确认目标，保留不动、不自动接管；升级后首次推送按当前目标重建索引，
+    旧集合中已不在当前课表的资源不会被自动清理，可能需人工检查；
 - 指纹 `common/StableHash` 基于去掉 `DTSTAMP` 的正文，否则每次构建都会判定为「变了」而全量重推；
-- 并发 3 个 PUT；**先上传后删除**，中途失败时宁可短暂重复，也不要把远端日历删空；
+- 并发 3 个 PUT；**先上传后删除**；只要本轮有任何 PUT 失败，就暂缓全部旧资源删除并保留旧索引
+  （失败项旧映射与待删项都不丢），下次推送重试，中途失败时宁可短暂重复，也不要把远端日历删空；
+- 推送与清空串行执行，清空前核对已保存地址与账号，避免切换目标后误删旧集合；
 - 平台限制：`http.RequestMethod` 没有 `PROPFIND / REPORT / MKCALENDAR`，所以不做发现、不建日历，
   地址由用户从日历客户端复制；写入侧只需要 `PUT / DELETE / HEAD`，够用；
 - 触发：设置页「立即推送」+ 教务全量同步成功后自动（`CalDavSyncService.pushIfEnabled`，失败静默）；
@@ -278,6 +308,17 @@ GET  /electricbill        # 月账单（可选），读 billData 里的 ydl/ydje
 - 失败回滚开关并提示改用系统日历；
 - 即时本地通知：`LocalNotificationService` 使用 `notificationManager`，同步完成时推送，不依赖代理提醒能力；
 - 系统日历写入未来 21 天事件，最多 80 条，ID 去重；标题为课程/日程名，备注为 `地点 · 教师 · GDUT Helper`；
+- 系统日历/提醒均按「业务键 + 内容指纹 + 系统 ID」映射做增量更新，刷新、启用、清空串行执行：
+  - 无变化不新增/更新/删除；内容变化原地 `updateEvent` / `updateReminder`；失败保留旧映射下次重试；
+  - 系统日历映射存 `filesDir/calendar_sync_state.json`（临时文件原子替换），旧 `calendar_event_ids` 转为
+    `legacy:<id>` 并按应用标记+指纹接管，保存后清理旧键；只接管/删除带 `GDUT Helper` 标记的事件，
+    先补新增后删旧，新增失败保留旧版映射，外部已删/非本应用事件不误删；业务键课程用 `课程 ID + 周次`
+    （不含会随例外重建变化的 `exceptionId`），日程用事件 ID；
+  - 提醒映射存 `reminder_map` v2（业务键哈希、系统 ID、指纹、触发时间），兼容旧 `reminder_ids` 数组并按请求签名接管；
+    近 30 秒内将触发且无有效旧提醒时跳过；先取消过期项再发布新增，`1700003` / 提醒不存在视为已消失并可补发；
+    部分发布/取消失败保留映射与错误供重试；禁用/清空部分失败不丢映射；
+  - 两者映射读取/损坏均 fail-closed，不将损坏或读取失败当作空映射；清空/禁用清理失败抛出或记录待重试错误，
+    供备份附属步骤独立重试；
 - 三张卡片：今日课程、下一节课、本周课表；
 - 卡片进程读取 `filesDir/widget_today.json`；
 - 卡片必须使用 `@LocalStorageProp`；
@@ -287,17 +328,25 @@ GET  /electricbill        # 月账单（可选），读 billData 里的 ydl/ydje
 
 JSON v2：
 
-- SHA-256 checksum；
+- SHA-256 checksum（v2 必须提供）；校验先于迁移：v1 与 v2/schema 4 按不含选课任务/队列的旧正文核对，
+  v2/schema 5 按含选课字段的正文核对；v1 或 v2/schema 4 携带选课字段按损坏拒绝；
+  v2 仅接受 schema 4/5，其它 schema 拒绝，通过后再迁移补默认值；
 - v1 兼容；
 - 包含学期、节次、课程、异常、事件、墓碑、成绩/体测缓存、偏好；
 - 不含密码、Cookie、Token、验证码、系统日历映射；
-- 恢复前预览；RDB 事务失败回滚；恢复后清理旧系统日历/提醒。
+- 恢复前预览；恢复/清空先提交 RDB 事务（含选课任务/队列），事务失败整批回滚且不执行附属步骤；
+- 提交后偏好、成绩/体测缓存（空值也覆盖旧缓存）、系统日历与提醒逐项协调/清理，返回 `committed/complete/failures`；
+  单项失败不回滚已提交数据，页面可仅重试失败步骤，不重复恢复/清空；
+- 恢复时系统日历/提醒按恢复后的数据与当前开关重新同步；清空时移除已写入事件/提醒；
 
 ICS：
 
 - VEVENT、折行、DTSTART/DTEND、LOCATION、DESCRIPTION、UID；
-- `STATUS:CANCELLED` 跳过；`DURATION` 支持；
-- UID 去重；导入事件 `source=ICS`；
+- `STATUS:CANCELLED` 跳过；`DURATION` 支持；嵌套组件属性不覆盖事件字段；
+- 时间按墙钟语义保存：浮动/Asia/Shanghai 保留原墙钟，UTC（`Z`）与可识别 TZID 换算为 Asia/Shanghai；
+  未知 TZID 跳过并给出警告，不猜测时区；全天事件保持日期语义；
+- UID 去重；新导入事件 `source=ICS`，历史上已导入的 `source=IMPORT` 记录不改写、不迁移；
+- 提交在单事务内复核学期、做批内/库内去重后写入，任一失败整批回滚；预览也做批内去重；
 - 导出：当前学期展开为 ICS，含课程/考试/日程，Asia/Shanghai，VALARM；
 
 XLSX：
@@ -307,12 +356,13 @@ XLSX：
 - 课程名/星期/节次/周次/教室/教师表头；
 - 单双周、区间、连续节次合并；
 - 15MB/5000 行保护；
-- 导入课程 `source=XLSX`，不参与教务同步清理。
+- 导入课程 `source=XLSX`，不参与教务同步清理；
+- 提交在单事务内复核学期、清洗周次并做批内/库内去重，任一失败整批回滚；预览跳过无效周次并警告。
 
 清空本地数据：
 
-- 删除学期、课程、异常、事件、墓碑、成绩/体测/空教室缓存、卡片快照；
-- 清理系统日历和提醒；
+- RDB 事务内删除学期、课程、异常、事件、墓碑及选课任务/队列/日志；
+- 附属步骤清理成绩/体测/空教室缓存、卡片快照、系统日历和提醒，失败可独立重试；
 - 保留登录账号、外观/显示偏好和权限状态。
 
 ### 5.6 外观与关于
@@ -379,8 +429,32 @@ CalDAV / Radicale 的实测矩阵与实现约定见 [`docs/CALDAV.md`](docs/CALD
 - CalDAV：Radicale 单事件资源建/改/删、增量推送、清空远端；
 - 校园数据卡片：三列数字随数据刷新（不再卡在首帧 `--`）。
 
+### 离线回归
+
+```bash
+node entry/src/test/offline/run.cjs            # App 离线套件，Node >= 22.13
+node entry/src/test/offline/run.cjs 事务        # 按名称片段筛选
+DEVECO_HOME=/path/to/DevEco-Studio.app node entry/src/test/offline/run.cjs
+
+cd server
+go test ./...
+go test -count=1 -race ./...
+go vet ./...
+gofmt -l .
+```
+
+- App 离线套件直接转译 `entry/src/main/ets` 源码，用内存替身隔离网络/Preferences/系统能力；事务套件用
+  `node:sqlite` 内存库验证 SQL/事务行为，不启动 hvigor、不联网、不访问真实账号/课表/日历/沙箱；
+  套件清单、双时区运行方式与覆盖限制见 [`entry/src/test/offline/README.md`](entry/src/test/offline/README.md)；
+- 仅使用 Node 内置模块与 DevEco 自带 TypeScript；`DEVECO_HOME` 指定 DevEco 位置，`OFFLINE_TEST_TIMEOUT_MS` 调超时；
+  历史备份样例在 `entry/src/test/fixtures/`；
+- 离线未覆盖真实 RDB 文件/迁移、ArkUI 渲染、真实系统日历/提醒与 Dot/CalDAV 网络，需真机/联调验收；
+- Go 测试覆盖配置/token 校验、推送状态/补偿与调度边界，不访问教务或 Dot 远端。
+
 ### 已知阻塞
 
+- **第二阶段真机验收**：RDB 事务/迁移重试、恢复/清空附属重试、系统日历/提醒增量更新仅在离线替身验证，
+  尚未真机复测；墨水屏客户端上传、HTTPS 反代、旧 `cache.json` 迁移与 Go 服务状态边界待真机和真实 Dot/部署联调。
 - **签名**：发版产物是 **unsigned HAP**，不再切换签名证书；本地签名使用 DevEco 自动生成的调试证书，仅用于侧载调试，
   不随发布包分发，详见 [`docs/SIGNING.md`](docs/SIGNING.md)。
 - **代理提醒**：当前 Debug Profile 未开通代理提醒权益，`publishReminder` 返回 `1700002` / `notification not allowed`；系统日历提醒可用。
@@ -413,6 +487,12 @@ CalDAV / Radicale 的实测矩阵与实现约定见 [`docs/CALDAV.md`](docs/CALD
 - [x] 真机验证电费查询：开关免责弹窗、卡片显隐、真实表号读数解析、跨校区回退
 - [x] 真机验证 CalDAV：增量推送、清空远端、错误文案
 - [ ] CalDAV 首推 ~388 个事件的耗时（并发 3）与 Nextcloud/Baikal 兼容性
+- [ ] 第一阶段修复真机回归（尚未验收）：CalDAV 索引迁移与失败保留、v1/v2/schema4/5 备份校验、ICS 时区、同步异常清理、空教室缓存未命中
+- [ ] 第二阶段真机验收：真实 RDB 迁移中断重试与事务回滚（全量切换学期/按周同步/ICS/XLSX 导入/恢复/清空）
+- [ ] 第二阶段真机验收：恢复/清空已提交后附属步骤失败提示与仅重试失败步骤，空成绩/体测缓存覆盖，系统日历/提醒清理
+- [ ] 第二阶段真机验收：系统日历/提醒增量刷新（无变化零增删改、原地更新、旧映射接管、外部删除/非本应用事件保护、部分失败重试、权限拒绝/1700002）
+- [ ] 墨水屏客户端验收：默认关闭、令牌独立进 Asset Store、启用立即上传、手动重传、启动/本地变更/后台同步自动去重上传（仅当前学期表）
+- [ ] 服务端/Dot 联调验收：`PUT /v1/timetable` 鉴权/2MiB 与字段校验/原子替换、旧 `cache.json` 仅磁盘沿用、变化推送 `push_pending` 补偿、状态落盘失败补写、`catch_up:false` 启动跳过与次日触发、HTTPS 反代与容器仅回环暴露
 - [ ] 电费查询的无效表号超时体验（当前 3 校区回退约 24s）
 - [ ] 真机横竖屏/生命周期/文件选择器全量回归
 - [ ] 最终 Release 签名包与隐私说明发布
@@ -430,6 +510,7 @@ CalDAV / Radicale 的实测矩阵与实现约定见 [`docs/CALDAV.md`](docs/CALD
 
 - 密码只存系统 Asset Store；
 - 密码、Cookie、Token、验证码不进入日志、RDB、Preferences 或备份；
+- 墨水屏推送默认关闭，令牌独立保存在系统 Asset Store（`gdut_helper_dot_token`，页面不回显）；根地址、开关和状态保存在 Preferences（`dot_sync_settings`）；开启后仅向用户填写的 HTTPS 服务上传当前学期表（手动课程、调停课、考试和学期信息，不含其它日程、备注和教务凭据）；关闭/清除只停止手机上传，服务端仍按已存表定时推送；
 - 文件通过系统选择器访问，不申请宽泛存储权限；
 - 备份不含系统日历映射和登录凭据；
 - 详细说明见 [`docs/PRIVACY.md`](docs/PRIVACY.md)。
@@ -443,6 +524,10 @@ CalDAV / Radicale 的实测矩阵与实现约定见 [`docs/CALDAV.md`](docs/CALD
   否则编辑课程后列表沿用旧节点不刷新；
 - 卡片数据通过快照文件传递，不使用主应用内存；
 - 导入/恢复先预览，失败不污染数据库；
+- 批量写库必须通过 `Database.transaction` 共享同一 `tx`，网络请求/预览/差异计算放在事务外；
+  已提交的同步/导入/恢复/清空不得被后续偏好、缓存、系统日历/提醒或 CalDAV 失败回滚；附属步骤按项返回失败并支持独立重试；
+- 系统日历/提醒映射必须保存业务键、指纹和系统 ID，按变化增量更新、失败保留旧映射、损坏 fail-closed；
+  不要用 `exceptionId` 作为课程业务键，避免例外重建导致重复；
 - 新增迁移必须提升 RDB/备份 schema 版本并保留旧版本读取路径；
 - **多参数 `@Builder` 是按值传递**，参数变化不会触发重绘：异步到达的数据一律用独立组件的 `@Prop`，
   否则界面会卡在首帧的占位值（`--`）；
@@ -456,33 +541,43 @@ CalDAV / Radicale 的实测矩阵与实现约定见 [`docs/CALDAV.md`](docs/CALD
 
 Quote/0（Dot.）是 296×152 黑白墨水屏，内容由 Dot 云端下发，设备端没有定时器和脚本；
 鸿蒙的延迟任务按应用活跃度限频（2h～48h，甚至禁止），撑不起「每天准点更新」。
-因此把推送从手机搬到常驻服务，手机端保持现状。
+因此提供用户自建的常驻服务 `server/`：手机端上传当前学期表，服务端定时渲染并推送到 Dot。
 
 边界与取舍：
 
-- **只借 jxfw 的三件事**：CAS 登录、整学期课表、考试安排；成绩/选课/图书馆/体测仍在 App；
-- **不移植 RDB**：服务端用 `state/cache.json` 存快照，`state/state.json` 存推送指纹与时段记录；
+- **客户端是唯一数据源**：App 在「我的 → 墨水屏推送」上传本地当前学期表（手动课程、单周停课/调课/补课、考试），
+  不包含其它日程、备注和教务账号密码/Cookie/Token；服务端不再登录教务、不保存学校凭据；
+- **接口与存储**：`PUT /v1/timetable`（HTTPS 反向代理 + Bearer token，`Content-Type: application/json`，≤2MiB）单用户全量原子替换
+  `state/cache.json`，成功返回 `200 {changed:boolean}`；字段非法/鉴权失败/超限保留旧缓存；旧版 `cache.json` 只能在磁盘沿用，不可直接作为 PUT 请求体；
+- **不移植 RDB**：服务端用 `state/cache.json` 存学期表，`state/state.json` 存推送指纹、时段、待发送与错误状态；
 - **卡片在服务端拼装**：`windowData` 由 Go 直接生成，不使用设备端 `$for`/`$ifAny`，避免模板语义歧义；
 - **静态化设计**：卡片是推送那一刻的快照，倒计时只在推送时计算，页眉始终写完整日期便于识别过期；
-- **凭证明文风险**：这是与「不依赖自建服务端」原则的显式偏离，只支持单用户自托管；
-  密码与 Dot 密钥支持 0600 文件 / 环境变量 / systemd `LoadCredential`；
-- **看不到 App 本地改动**：手动课程、单周停课/调课、手动日程不会进卡片，卡片只反映 jxfw 原始课表。
+- **凭证风险**：只保留上传令牌与 Dot 密钥，支持 0600 文件 / 环境变量 / systemd `LoadCredential`；
+  只支持单用户自托管，不保存学校密码；
+- **客户端触发**：个人页「墨水屏推送」默认关闭；填 HTTPS 根地址和令牌（令牌独立进系统 Asset Store，页面不回显）；
+  启用保存立即上传，支持手动重传；启动/本地课表变化/后台同步后自动去重上传当前学期，失败不影响本地流程。
 
 工程约定：
 
-- 新增教务接口只改 `internal/jxfw`，卡片只改 `internal/canvas` + `internal/card`；
+- 服务端只接收学期表与推送卡片：不再包含 jxfw/CAS、`sync`、`debug-login` 命令或 `--no-sync` 参数；
+- 上传接口：`PUT /v1/timetable`，Bearer token + `Content-Type: application/json` + ≤2MiB；单用户全量原子替换，
+  `lessons`/`exams` 必填可空（不可为 null），同类 id 非空且唯一、名称非空、周次合法且不重复（`start_date` 可非周一、按所在周周一作第 1 周锚点），完整字段校验以 [`server/README.md`](server/README.md) 为准；
+  内容变化才返回 `changed:true` 并触发调度，按内容指纹去重；
+- `upload.listen` 默认 `127.0.0.1:8787`（`DOTD_UPLOAD_LISTEN`）；token 配置见 `server/README.md`；
+  公网通过 HTTPS 反向代理接入；容器只向宿主机 `127.0.0.1` 暴露端口，容器内监听 `0.0.0.0:8787`；
 - 推送失败分类处理：401/404 立即停（密钥或设备问题），429 按 `Retry-After`，5xx 指数退避；
-- 内容指纹不包含「更新时间」，保证同一时段重复执行是幂等的；
+- 推送状态边界：变化触发先持久化 `push_pending`，推送成功或指纹未变跳过时清除，失败保留并在后续 tick（节流）或重启后补偿；
+  远端成功但状态落盘失败会返回错误，同时进程内保留已确认状态并优先补写，`dotd check` 暴露补写失败；
+  DryRun 不请求远端也不改状态；`catch_up:false` 仅跳过启动时已过时段，后续 tick 不补推这些时段，
+  未来时段/次日及运行中失败时段仍正常触发/重试；
+- 内容指纹不包含「更新时间」，保持同一时段重复执行幂等；定时推送仍按 `schedule.times` 执行，上传变化不打乱计划；
 - 时区固定 `Asia/Shanghai`，二进制内嵌 `time/tzdata`，容器里不需要额外安装；
-- **CAS 登录不能用 `JSESSIONID` 判成功**：jxfw 对匿名访问落地页也发 `JSESSIONID`，
-  提前返回会让后续请求全部拿到登录页；必须跟随完整跳转链，并用落地页内容判定（`IsLoginPage`）；
-  同理，「短信验证」字样藏在登录页模板里，必须在登录页判定之后才能当错误处理；
 - **设备端 padding 与 `h-full` 不能叠加**：`layoutFull` 再给根节点 `h-full` 会让内容比 296×152 高 10px，
   底部文字压行；padding 只放在根节点，`layoutFull` 用 `p-0`；
 - 1-bit 屏上描边字体在 10–12px 会糊：默认用 `card.font: hybrid`（课程名保留 16px 粗黑作锚点，
   其余换点阵字体）；`text-pixel-16` 的中文字形是坏的，点阵大字用 `pixel-16-unifont`，
   小字用 `pixel-12-zpix`；`·` 中点会糊成黑块，用空格分隔；
 - 寒暑假不从「教学周最后一天」算，而是取学期最后一个安排（最后一场考试结束日，否则最后一次课），
-  学期代码决定寒假/暑假；`holidays.yaml` 只放法定节假日，两者取更近的那个；
+  `term` 末两位决定寒假/暑假；`holidays.yaml` 只放法定节假日，两者取更近的那个；
 
 详见 [`server/README.md`](server/README.md)。
