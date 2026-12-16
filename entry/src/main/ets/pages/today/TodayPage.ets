@@ -33,6 +33,7 @@ export struct TodayPage {
   @State showCourseSheet: boolean = false;
   @State nowMs: number = Date.now();
   private dayAnchor: string = '';
+  private loadToken: number = 0;
 
   aboutToAppear(): void {
     this.dayAnchor = this.localDayKey(new Date());
@@ -66,34 +67,64 @@ export struct TodayPage {
   }
 
   private async load(): Promise<void> {
+    const token: number = (this.loadToken || 0) + 1;
+    this.loadToken = token;
+    let widgetReady: boolean = false;
+    let widgetSemester: Semester | null = null;
+    let allCourses: Course[] = [];
+    let exceptions: CourseException[] = [];
     try {
       const semester: Semester | null = await TimetableRepository.getCurrentSemester(this.context());
+      if (token !== this.loadToken) {
+        return;
+      }
       this.semester = semester;
+      widgetSemester = semester;
       if (semester === null) {
         this.courses = [];
         this.dbEvents = [];
         this.todayWeek = 0;
+        widgetReady = true;
         return;
       }
       this.dbEvents = await TimetableRepository.listEvents(this.context(), semester.id);
+      if (token !== this.loadToken) {
+        return;
+      }
       const today: Date = new Date();
       const date: Date = new Date(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()));
       this.todayWeek = weekOf(semester.startDate, date);
       if (this.todayWeek < 1 || this.todayWeek > semester.totalWeeks) {
         this.courses = [];
+        widgetReady = true;
         return;
       }
-      const allCourses: Course[] = await TimetableRepository.listCourses(this.context(), semester.id);
-      const exceptions: CourseException[] =
-        await TimetableRepository.listExceptions(this.context(), semester.id);
+      allCourses = await TimetableRepository.listCourses(this.context(), semester.id);
+      if (token !== this.loadToken) {
+        return;
+      }
+      exceptions = await TimetableRepository.listExceptions(this.context(), semester.id);
+      if (token !== this.loadToken) {
+        return;
+      }
       this.courses = coursesOnDate(allCourses, exceptions, semester.startDate, date, semester.totalWeeks);
       this.courses.sort((a: ExpandedCourse, b: ExpandedCourse) => a.startPeriod - b.startPeriod);
+      widgetReady = true;
     } catch (error) {
+      if (token !== this.loadToken) {
+        return;
+      }
       this.courses = [];
       this.dbEvents = [];
     } finally {
-      this.loading = false;
-      WidgetSnapshotService.write(this.context());
+      if (token === this.loadToken) {
+        this.loading = false;
+        if (widgetReady) {
+          WidgetSnapshotService.write(this.context(), widgetSemester, allCourses, exceptions);
+        } else {
+          WidgetSnapshotService.write(this.context());
+        }
+      }
     }
   }
 
