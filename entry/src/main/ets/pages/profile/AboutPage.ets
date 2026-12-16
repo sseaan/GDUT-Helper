@@ -105,7 +105,7 @@ export struct AboutPage {
       Scroll() {
         Column({ space: 14 }) {
           Row({ space: 12 }) {
-            Image($r('app.media.icon'))
+            Image($r('app.media.app_icon'))
               .width(64)
               .height(64)
               .borderRadius(16)
@@ -210,6 +210,7 @@ export struct AboutPage {
     }
     .titleBar(immersiveTitleBar('关于'))
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
   }
 }
