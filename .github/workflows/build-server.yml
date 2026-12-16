@@ -47,8 +47,19 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      - name: Test
-        run: go test ./...
+      - name: Test (race)
+        run: go test -race -count=1 ./...
+
+      - name: Test coverage
+        run: |
+          go test -count=1 -coverprofile=/tmp/coverage.out ./...
+          go tool cover -func=/tmp/coverage.out | tee /tmp/coverage.txt
+          {
+            echo "### Go coverage"
+            echo '```'
+            cat /tmp/coverage.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build
         env:

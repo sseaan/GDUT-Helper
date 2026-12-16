@@ -51,6 +51,73 @@ jobs:
           hvigorw -v
           ohpm -v
 
+      - name: Set up Node for offline tests
+        uses: actions/setup-node@v4
+        with:
+          # 离线事务套件依赖 node:sqlite，需要 Node >= 22.13
+          node-version: "22.13"
+
+      - name: Run offline tests (Asia/Shanghai, UTC)
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          find_typescript() {
+            local dir="$1"
+            [ -d "$dir" ] || return 0
+            find "$dir" -type f -path '*/typescript/lib/typescript.js' -print -quit 2>/dev/null || true
+          }
+
+          search_dirs=()
+          for var in DEVECO_HOME OHOS_HOME HARMONYOS_HOME HOS_SDK_HOME OHOS_SDK_HOME; do
+            value="${!var:-}"
+            if [ -n "$value" ] && [ -d "$value" ]; then
+              search_dirs+=("$value")
+            fi
+          done
+          hvigorw_path="$(command -v hvigorw || true)"
+          if [ -n "$hvigorw_path" ]; then
+            hvigorw_real="$(readlink -f "$hvigorw_path" 2>/dev/null || echo "$hvigorw_path")"
+            search_dirs+=("$(dirname "$hvigorw_real")" "$(dirname "$(dirname "$hvigorw_real")")")
+          fi
+          search_dirs+=("$HOME" /opt /usr/local)
+
+          ts_path=""
+          for dir in "${search_dirs[@]}"; do
+            ts_path="$(find_typescript "$dir")"
+            if [ -n "$ts_path" ]; then
+              break
+            fi
+          done
+
+          if [ -n "$ts_path" ]; then
+            ts_node_modules="${ts_path%/typescript/lib/typescript.js}"
+            export NODE_PATH="${ts_node_modules}${NODE_PATH:+:${NODE_PATH}}"
+            echo "Using SDK TypeScript: $ts_path"
+          else
+            echo "SDK TypeScript not found; installing typescript@4.9.5"
+            ts_tmp="$RUNNER_TEMP/offline-typescript"
+            mkdir -p "$ts_tmp"
+            (
+              cd "$ts_tmp"
+              npm install --no-save --no-package-lock typescript@4.9.5
+            )
+            export NODE_PATH="$ts_tmp/node_modules"
+          fi
+
+          node -e "const ts = require('typescript'); console.log('TypeScript', ts.version);"
+
+          for tz in Asia/Shanghai UTC; do
+            echo "::group::Offline tests (TZ=$tz)"
+            TZ="$tz" node entry/src/test/offline/run.cjs
+            echo "::endgroup::"
+          done
+
+      - name: Restore Node for HarmonyOS build
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
       - name: Prepare CI build config
         run: |
           python3 - <<'PY'
