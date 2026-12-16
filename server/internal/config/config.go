@@ -1,8 +1,7 @@
 // Package config loads the dotd configuration file.
 //
 // Secrets may live in the YAML, but the documented path is a 0600 file or an
-// environment variable: this service holds the school password on a machine
-// that is always on, which is a different risk profile from the phone app.
+// environment variable.
 package config
 
 import (
@@ -19,7 +18,7 @@ import (
 // Config is the whole dotd configuration.
 type Config struct {
 	Timezone string         `yaml:"timezone"`
-	Jxfw     JxfwConfig     `yaml:"jxfw"`
+	Upload   UploadConfig   `yaml:"upload"`
 	Dot      DotConfig      `yaml:"dot"`
 	Card     CardConfig     `yaml:"card"`
 	Schedule ScheduleConfig `yaml:"schedule"`
@@ -35,16 +34,13 @@ type NetworkConfig struct {
 	Proxy string `yaml:"proxy"`
 }
 
-// JxfwConfig controls the jxfw login and sync.
-type JxfwConfig struct {
-	Username     string `yaml:"username"`
-	Password     string `yaml:"password"`
-	PasswordFile string `yaml:"password_file"`
-	Term         string `yaml:"term"`          // e.g. 202501; empty means derive from today
-	StartDate    string `yaml:"start_date"`    // optional override when week 1 cannot be fetched
-	RefreshHours int    `yaml:"refresh_hours"` // cache lifetime before a re-sync
+// UploadConfig controls the semester timetable upload endpoint.
+type UploadConfig struct {
+	Listen    string `yaml:"listen"`
+	Token     string `yaml:"token"`
+	TokenFile string `yaml:"token_file"`
 
-	passwordFileErr string
+	tokenFileErr string
 }
 
 // DotConfig controls the device push.
@@ -95,8 +91,8 @@ type StateConfig struct {
 func Default() Config {
 	return Config{
 		Timezone: "Asia/Shanghai",
-		Jxfw: JxfwConfig{
-			RefreshHours: 6,
+		Upload: UploadConfig{
+			Listen: "127.0.0.1:8787",
 		},
 		Dot: DotConfig{
 			BaseURL:     "https://dot.mindreset.tech",
@@ -155,15 +151,12 @@ func Load(path string) (Config, error) {
 
 func applyEnv(cfg *Config) {
 	env := func(key string) string { return strings.TrimSpace(os.Getenv(key)) }
-	if v := env("GDUT_USERNAME"); v != "" {
-		cfg.Jxfw.Username = v
+	if v := os.Getenv("DOTD_UPLOAD_TOKEN"); v != "" {
+		cfg.Upload.Token = v
+		cfg.Upload.TokenFile = ""
 	}
-	if v := os.Getenv("GDUT_PASSWORD"); v != "" {
-		cfg.Jxfw.Password = v
-		cfg.Jxfw.PasswordFile = ""
-	}
-	if v := env("GDUT_TERM"); v != "" {
-		cfg.Jxfw.Term = v
+	if v := env("DOTD_UPLOAD_LISTEN"); v != "" {
+		cfg.Upload.Listen = v
 	}
 	if v := env("DOT_DEVICE_ID"); v != "" {
 		cfg.Dot.DeviceID = v
@@ -190,21 +183,27 @@ func (c *Config) resolvePaths(dir string) {
 		}
 		return filepath.Join(dir, p)
 	}
-	c.Jxfw.PasswordFile = resolve(c.Jxfw.PasswordFile)
 	c.Dot.APIKeyFile = resolve(c.Dot.APIKeyFile)
+	c.Upload.TokenFile = resolve(c.Upload.TokenFile)
 	c.Holidays.File = resolve(c.Holidays.File)
+	c.State.Dir = resolve(c.State.Dir)
+	stateDir := c.State.Dir
+	if stateDir == "" {
+		stateDir = dir
+	}
 	if c.State.Cache != "" && !filepath.IsAbs(c.State.Cache) {
-		c.State.Cache = filepath.Join(c.State.Dir, c.State.Cache)
+		c.State.Cache = filepath.Join(stateDir, c.State.Cache)
 	}
 	if c.State.File != "" && !filepath.IsAbs(c.State.File) {
-		c.State.File = filepath.Join(c.State.Dir, c.State.File)
-	}
-	if c.State.Dir != "" && !filepath.IsAbs(c.State.Dir) {
-		c.State.Dir = filepath.Join(dir, c.State.Dir)
+		c.State.File = filepath.Join(stateDir, c.State.File)
 	}
 }
 
 func (c *Config) finalize() error {
+	c.Upload.Listen = strings.TrimSpace(c.Upload.Listen)
+	if c.Upload.Listen == "" {
+		c.Upload.Listen = "127.0.0.1:8787"
+	}
 	if c.Dot.TaskType == "" {
 		c.Dot.TaskType = "loop"
 	}
@@ -233,13 +232,13 @@ func (c *Config) finalize() error {
 			return err
 		}
 	}
-	// A missing secrets file must not stop `render` or `push --dry-run`; the
-	// error surfaces only when the value is actually needed.
-	if c.Jxfw.Password == "" && c.Jxfw.PasswordFile != "" {
-		if raw, err := os.ReadFile(c.Jxfw.PasswordFile); err != nil {
-			c.Jxfw.passwordFileErr = err.Error()
+	// A missing secrets file must not stop `render` or `check`; the error
+	// surfaces only when the value is actually needed.
+	if c.Upload.Token == "" && c.Upload.TokenFile != "" {
+		if raw, err := os.ReadFile(c.Upload.TokenFile); err != nil {
+			c.Upload.tokenFileErr = err.Error()
 		} else {
-			c.Jxfw.Password = strings.TrimRight(string(raw), "\r\n")
+			c.Upload.Token = strings.TrimRight(string(raw), "\r\n")
 		}
 	}
 	if c.Dot.APIKey == "" && c.Dot.APIKeyFile != "" {
@@ -249,22 +248,30 @@ func (c *Config) finalize() error {
 			c.Dot.APIKey = strings.TrimSpace(string(raw))
 		}
 	}
-	if c.Jxfw.RefreshHours <= 0 {
-		c.Jxfw.RefreshHours = 6
-	}
 	return nil
 }
 
-// ValidateJxfw checks the fields needed for a sync.
-func (c *Config) ValidateJxfw() error {
-	if strings.TrimSpace(c.Jxfw.Username) == "" {
-		return errors.New("缺少 jxfw.username（或 GDUT_USERNAME）")
+// ValidateUpload checks the fields needed to serve timetable uploads.
+func (c *Config) ValidateUpload() error {
+	c.Upload.Listen = strings.TrimSpace(c.Upload.Listen)
+	if c.Upload.Listen == "" {
+		c.Upload.Listen = "127.0.0.1:8787"
 	}
-	if c.Jxfw.Password == "" {
-		if c.Jxfw.passwordFileErr != "" {
-			return fmt.Errorf("读取 jxfw.password_file 失败: %s", c.Jxfw.passwordFileErr)
+	token := c.Upload.Token
+	if token == "" {
+		if c.Upload.tokenFileErr != "" {
+			return fmt.Errorf("读取 upload.token_file 失败: %s", c.Upload.tokenFileErr)
 		}
-		return errors.New("缺少教务密码（jxfw.password / jxfw.password_file / GDUT_PASSWORD）")
+		return errors.New("缺少 upload token（upload.token / upload.token_file / DOTD_UPLOAD_TOKEN）")
+	}
+	if len(token) < 16 {
+		return fmt.Errorf("upload token 至少需要 16 个可见 ASCII 字符，当前长度 %d", len(token))
+	}
+	for index := 0; index < len(token); index++ {
+		char := token[index]
+		if char < 0x21 || char > 0x7e {
+			return fmt.Errorf("upload token 只能包含可见 ASCII 字符且不能有空白（第 %d 个字符无效）", index+1)
+		}
 	}
 	return nil
 }

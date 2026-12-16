@@ -4,23 +4,20 @@
 #   cp config.example.yaml config.yaml && chmod 600 config.yaml
 #
 # 密钥可以只放在环境变量或 0600 文件里，避免进配置仓库：
-#   GDUT_USERNAME / GDUT_PASSWORD / DOT_DEVICE_ID / DOT_API_KEY
+#   DOTD_UPLOAD_TOKEN / DOT_DEVICE_ID / DOT_API_KEY
+# 监听地址也可用 DOTD_UPLOAD_LISTEN 覆盖 upload.listen。
 
 # 设备时区。卡片上的日期、周次、倒计时都按它计算。
 timezone: Asia/Shanghai
 
-jxfw:
-  # 教务账号（学号）。也可用 GDUT_USERNAME。
-  username: "3124000000"
-  # 密码建议用 password_file 或 GDUT_PASSWORD，不要明文写在这里。
-  password: ""
-  password_file: "./secrets/jxfw.pass"
-  # 学期代码 YYYY01 / YYYY02；留空按日期自动推算。
-  term: ""
-  # 第 1 周日期读取失败时的兜底（yyyy-mm-dd，周一）。
-  start_date: ""
-  # 课表缓存有效期（小时）。到期才重新登录教务。
-  refresh_hours: 6
+upload:
+  # 学期表上传接口（PUT /v1/timetable）监听地址。
+  # 默认只监听本机；留空会回落为 127.0.0.1:8787。
+  listen: "127.0.0.1:8787"
+  # 上传鉴权 token：至少 16 个可见 ASCII 字符，不能包含空白。
+  # 建议用 token_file（权限 0600）或 DOTD_UPLOAD_TOKEN；环境变量优先于文件。
+  token: ""
+  token_file: "./secrets/upload.token"
 
 dot:
   base_url: "https://dot.mindreset.tech"
@@ -65,12 +62,11 @@ holidays:
 
 network:
   # 出站代理（如 http://127.0.0.1:7890）。留空表示直连，
-  # 不会读取 HTTP(S)_PROXY 环境变量——家里常开 Clash/VPN 时，
-  # 走代理会让学校 WAF 返回 403。
+  # 不会读取 HTTP(S)_PROXY 环境变量。
   proxy: ""
 
 state:
-  # 缓存课表与推送状态都放这里，注意该目录要可写。
+  # 学期表缓存与推送状态都放这里，注意该目录要可写。
   dir: "state"
   cache: "cache.json"
   file: "state.json"

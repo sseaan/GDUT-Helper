@@ -15,7 +15,7 @@ func TestTransportIgnoresEnvironment(t *testing.T) {
 
 func TestTransportUsesExplicitProxy(t *testing.T) {
 	transport := Transport("http://127.0.0.1:7890")
-	req := &http.Request{URL: &url.URL{Scheme: "https", Host: "jxfw.gdut.edu.cn"}}
+	req := &http.Request{URL: &url.URL{Scheme: "https", Host: "dot.mindreset.tech"}}
 	proxy, err := transport.Proxy(req)
 	if err != nil || proxy == nil || proxy.Host != "127.0.0.1:7890" {
 		t.Fatalf("未使用显式代理: %v %v", proxy, err)

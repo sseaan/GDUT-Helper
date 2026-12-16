@@ -1,4 +1,5 @@
-// Package service wires the sync, the card and the push together.
+// Package service wires the timetable upload endpoint, the card and the push
+// scheduler together.
 package service
 
 import (
@@ -9,7 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"sort"
+	"sync"
 	"time"
 
 	"github.com/sseaan/GDUT-Helper/server/internal/canvas"
@@ -17,9 +21,13 @@ import (
 	"github.com/sseaan/GDUT-Helper/server/internal/config"
 	"github.com/sseaan/GDUT-Helper/server/internal/dot"
 	"github.com/sseaan/GDUT-Helper/server/internal/holiday"
-	"github.com/sseaan/GDUT-Helper/server/internal/jxfw"
 	"github.com/sseaan/GDUT-Helper/server/internal/model"
 	"github.com/sseaan/GDUT-Helper/server/internal/store"
+)
+
+const (
+	minPushInterval     = 60 * time.Second
+	schedulerTickPeriod = 30 * time.Second
 )
 
 // Service is the long-lived dotd runtime.
@@ -29,8 +37,21 @@ type Service struct {
 	holidays *holiday.Table
 	log      *slog.Logger
 
-	lastAttempt time.Time
-	lastCheck   time.Time
+	lastAttempt      time.Time
+	skipPassedBefore time.Time
+	now              func() time.Time
+
+	stateMu    sync.Mutex
+	dirtyState *store.State
+
+	uploadMu sync.Mutex
+	wake     chan struct{}
+
+	newPusher func() canvasPusher
+}
+
+type canvasPusher interface {
+	PushCanvas(ctx context.Context, deviceID string, payload *canvas.Payload) (string, error)
 }
 
 // New builds the service and loads the timezone and holiday table.
@@ -50,7 +71,10 @@ func New(cfg config.Config, logger *slog.Logger) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{cfg: cfg, loc: loc, holidays: table, log: logger}, nil
+	return &Service{
+		cfg: cfg, loc: loc, holidays: table, log: logger,
+		wake: make(chan struct{}, 1),
+	}, nil
 }
 
 // Config exposes the effective configuration.
@@ -59,55 +83,31 @@ func (s *Service) Config() config.Config { return s.cfg }
 // Location is the school timezone.
 func (s *Service) Location() *time.Location { return s.loc }
 
-// Snapshot returns the cached timetable, or nil when nothing was synced yet.
+func (s *Service) currentTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+// Snapshot returns the cached timetable, or nil when nothing was uploaded yet.
 func (s *Service) Snapshot() (*model.Snapshot, error) {
 	return store.LoadSnapshot(s.cfg.State.Cache)
 }
 
-// EnsureSnapshot returns a usable snapshot, syncing when the cache is stale.
-// A failed sync never invalidates the previous data.
-func (s *Service) EnsureSnapshot(ctx context.Context, force bool) (*model.Snapshot, bool, error) {
-	cached, err := s.Snapshot()
+func snapshotHash(snapshot *model.Snapshot) string {
+	if snapshot == nil {
+		return ""
+	}
+	stable := *snapshot
+	stable.FetchedAt = time.Time{}
+	stable.Source = ""
+	raw, err := json.Marshal(stable)
 	if err != nil {
-		s.log.Warn("读取课表缓存失败，将重新同步", "err", err)
-		cached = nil
+		return ""
 	}
-	if !force && cached != nil && time.Since(cached.FetchedAt) < time.Duration(s.cfg.Jxfw.RefreshHours)*time.Hour {
-		return cached, false, nil
-	}
-	if err := s.cfg.ValidateJxfw(); err != nil {
-		return cached, false, err
-	}
-	s.log.Info("开始同步教务数据", "user", s.cfg.Jxfw.Username)
-	session, err := jxfw.Login(ctx, s.cfg.Jxfw.Username, s.cfg.Jxfw.Password, s.cfg.Network.Proxy)
-	if err != nil {
-		return cached, false, err
-	}
-	result, err := jxfw.Sync(ctx, session, jxfw.SyncOptions{
-		Term:      s.cfg.Jxfw.Term,
-		StartDate: s.cfg.Jxfw.StartDate,
-		Now:       time.Now(),
-		Location:  s.loc,
-	})
-	if err != nil {
-		return cached, false, err
-	}
-	if err := store.SaveSnapshot(s.cfg.State.Cache, result.Snapshot); err != nil {
-		return cached, false, fmt.Errorf("保存课表缓存: %w", err)
-	}
-	for _, warning := range result.Warnings {
-		s.log.Warn("同步警告", "detail", warning)
-	}
-	changed := snapshotHash(cached) != snapshotHash(result.Snapshot)
-	s.log.Info("同步完成",
-		"term", result.Snapshot.Term,
-		"lessons", len(result.Snapshot.Lessons),
-		"exams", len(result.Snapshot.Exams),
-		"start", result.Snapshot.StartDate,
-		"weeks", result.Snapshot.TotalWeeks,
-		"changed", changed,
-	)
-	return result.Snapshot, changed, nil
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // BuildView renders the card content for a moment in time.
@@ -140,7 +140,6 @@ func (s *Service) Payload(view canvas.View) *canvas.Payload {
 type PushOptions struct {
 	Force  bool
 	DryRun bool
-	Sync   bool
 }
 
 // PushResult is the outcome of a push attempt.
@@ -149,61 +148,83 @@ type PushResult struct {
 	Payload     *canvas.Payload
 	Fingerprint string
 	Skipped     bool
+	Pushed      bool
 	Message     string
 }
 
 // Push renders and (unless skipped or dry-run) sends the card.
 func (s *Service) Push(ctx context.Context, at time.Time, opts PushOptions) (*PushResult, error) {
-	var snapshot *model.Snapshot
-	var err error
-	if opts.Sync {
-		snapshot, _, err = s.EnsureSnapshot(ctx, false)
-		if err != nil {
-			s.log.Warn("同步失败，使用缓存渲染", "err", err)
-		}
-	}
-	if snapshot == nil {
-		snapshot, err = s.Snapshot()
-		if err != nil {
-			return nil, err
-		}
+	snapshot, err := s.Snapshot()
+	if err != nil {
+		return nil, err
 	}
 	view := s.BuildView(snapshot, at)
 	payload := s.Payload(view)
 	fingerprint := canvas.ViewFingerprint(view)
-
-	state, err := store.LoadState(s.cfg.State.File)
-	if err != nil {
-		return nil, fmt.Errorf("读取状态文件: %w", err)
-	}
 	result := &PushResult{View: view, Payload: payload, Fingerprint: fingerprint}
 	if opts.DryRun {
 		return result, nil
 	}
+	if snapshot == nil {
+		result.Skipped = true
+		result.Message = "尚无学期表，跳过推送"
+		s.log.Info("无学期表，跳过推送")
+		return result, nil
+	}
+
+	state, persistErr := s.loadState()
+	if state == nil {
+		return nil, fmt.Errorf("读取状态文件: %w", persistErr)
+	}
 	if err := s.cfg.ValidateDot(); err != nil {
+		if persistErr != nil {
+			return result, fmt.Errorf("%w（状态文件补写失败: %v）", err, persistErr)
+		}
 		return result, err
 	}
+	snapshotDigest := snapshotHash(snapshot)
 	if !opts.Force && state.LastHash == fingerprint {
 		result.Skipped = true
 		s.log.Info("卡片内容未变化，跳过推送")
+		changedState := state.PushPending || state.LastSnapshotHash != snapshotDigest
+		state.PushPending = false
+		state.LastSnapshotHash = snapshotDigest
+		if changedState {
+			if saveErr := s.commitState(state); saveErr != nil {
+				return result, fmt.Errorf("保存状态文件: %w", saveErr)
+			}
+			return result, nil
+		}
+		if persistErr != nil {
+			return result, fmt.Errorf("补写状态文件: %w", persistErr)
+		}
 		return result, nil
 	}
+
 	message, err := s.pushWithRetry(ctx, payload)
-	state.LastPushAt = time.Now()
 	if err != nil {
 		state.LastError = err.Error()
-		_ = store.SaveState(s.cfg.State.File, state)
+		saveErr := s.commitState(state)
+		if saveErr != nil {
+			return result, fmt.Errorf("%w（同时保存状态失败: %v）", err, saveErr)
+		}
 		return result, err
 	}
+	result.Pushed = true
+	result.Message = message
 	state.LastError = ""
 	state.LastHash = fingerprint
-	_ = store.SaveState(s.cfg.State.File, state)
-	result.Message = message
+	state.LastPushAt = s.currentTime()
+	state.PushPending = false
+	state.LastSnapshotHash = snapshotDigest
+	if saveErr := s.commitState(state); saveErr != nil {
+		return result, fmt.Errorf("推送已成功，但保存状态文件失败: %w", saveErr)
+	}
 	return result, nil
 }
 
 func (s *Service) pushWithRetry(ctx context.Context, payload *canvas.Payload) (string, error) {
-	client := dot.New(s.cfg.Dot.BaseURL, s.cfg.Dot.APIKey, s.cfg.Network.Proxy)
+	client := s.pusher()
 	attempts := s.cfg.Dot.MaxAttempts
 	var lastErr error
 	for attempt := 1; attempt <= attempts; attempt++ {
@@ -240,79 +261,239 @@ func (s *Service) pushWithRetry(ctx context.Context, payload *canvas.Payload) (s
 	return "", lastErr
 }
 
-// Run is the scheduler loop: keep the snapshot fresh, then push at each slot.
+func (s *Service) pusher() canvasPusher {
+	if s.newPusher != nil {
+		return s.newPusher()
+	}
+	return dot.New(s.cfg.Dot.BaseURL, s.cfg.Dot.APIKey, s.cfg.Network.Proxy)
+}
+
+func cloneState(in *store.State) *store.State {
+	if in == nil {
+		return nil
+	}
+	out := *in
+	out.Slots = make(map[string]bool, len(in.Slots))
+	for key, value := range in.Slots {
+		out.Slots[key] = value
+	}
+	return &out
+}
+
+// loadState prefers the in-process confirmed state and retries writing a dirty
+// state first. A non-nil state with an error means the file could not be
+// updated yet, but the in-memory state is still authoritative.
+func (s *Service) loadState() (*store.State, error) {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.dirtyState != nil {
+		if err := store.SaveState(s.cfg.State.File, s.dirtyState); err == nil {
+			state := cloneState(s.dirtyState)
+			s.dirtyState = nil
+			return state, nil
+		} else {
+			return cloneState(s.dirtyState), err
+		}
+	}
+	state, err := store.LoadState(s.cfg.State.File)
+	if err != nil {
+		return nil, err
+	}
+	return state, nil
+}
+
+func (s *Service) commitState(state *store.State) error {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	next := cloneState(state)
+	if err := store.SaveState(s.cfg.State.File, next); err != nil {
+		s.dirtyState = next
+		return err
+	}
+	s.dirtyState = nil
+	return nil
+}
+
+// Run serves the protected upload endpoint and runs the push scheduler until
+// ctx is cancelled, then shuts the HTTP server down gracefully.
 func (s *Service) Run(ctx context.Context) error {
+	if err := s.cfg.ValidateUpload(); err != nil {
+		return err
+	}
+	if s.wake == nil {
+		s.wake = make(chan struct{}, 1)
+	}
+	listener, err := net.Listen("tcp", s.cfg.Upload.Listen)
+	if err != nil {
+		return fmt.Errorf("监听上传接口 %s: %w", s.cfg.Upload.Listen, err)
+	}
+	server := &http.Server{
+		Handler:           s.uploadHandler(),
+		ReadHeaderTimeout: uploadHeaderTimeout,
+		ReadTimeout:       uploadReadTimeout,
+		WriteTimeout:      uploadWriteTimeout,
+		IdleTimeout:       uploadIdleTimeout,
+		MaxHeaderBytes:    1 << 20,
+	}
+	serveCh := make(chan error, 1)
+	go func() {
+		err := server.Serve(listener)
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
+		}
+		serveCh <- err
+	}()
+
 	s.log.Info("dotd 启动",
+		"upload", listener.Addr().String(),
 		"device", s.cfg.Dot.DeviceID,
 		"task_type", s.cfg.Dot.TaskType,
 		"times", s.cfg.Schedule.Times,
 		"timezone", s.cfg.Timezone,
 	)
-	s.tick(ctx, true)
-	ticker := time.NewTicker(30 * time.Second)
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s.tick(runCtx, true)
+	ticker := time.NewTicker(schedulerTickPeriod)
 	defer ticker.Stop()
+
+	var runErr error
+	serveStopped := false
+loop:
 	for {
 		select {
-		case <-ctx.Done():
-			s.log.Info("dotd 退出")
-			return nil
+		case <-runCtx.Done():
+			break loop
+		case serveErr := <-serveCh:
+			serveStopped = true
+			if serveErr != nil {
+				runErr = fmt.Errorf("上传接口异常: %w", serveErr)
+			}
+			break loop
 		case <-ticker.C:
-			s.tick(ctx, false)
+			s.tick(runCtx, false)
+		case <-s.wake:
+			s.tick(runCtx, false)
 		}
 	}
+	cancel()
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), uploadShutdownWait)
+	defer shutdownCancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		_ = server.Close()
+		if runErr == nil {
+			runErr = fmt.Errorf("关闭上传接口: %w", err)
+		}
+	}
+	if !serveStopped {
+		select {
+		case serveErr := <-serveCh:
+			if runErr == nil && serveErr != nil {
+				runErr = serveErr
+			}
+		case <-shutdownCtx.Done():
+			if runErr == nil {
+				runErr = errors.New("等待上传接口退出超时")
+			}
+		}
+	}
+	if runErr != nil {
+		return runErr
+	}
+	s.log.Info("dotd 退出")
+	return nil
 }
 
-const minPushInterval = 60 * time.Second
-
 func (s *Service) tick(ctx context.Context, startup bool) {
-	now := time.Now().In(s.loc)
-	// Keep the data fresh even when no slot is due; a changed timetable updates
-	// the card right away instead of waiting for the next slot. The gate keeps
-	// a 30s ticker from re-reading the cache file on every tick.
-	if s.lastCheck.IsZero() || now.Sub(s.lastCheck) > 10*time.Minute {
-		s.lastCheck = now
-		_, changed, err := s.EnsureSnapshot(ctx, false)
-		if err != nil {
-			s.log.Warn("定时同步失败", "err", err)
+	snapshot, snapshotErr := s.Snapshot()
+	if snapshotErr != nil {
+		s.log.Warn("读取学期表失败", "err", snapshotErr)
+		return
+	}
+	if snapshot == nil {
+		return
+	}
+	now := s.currentTime().In(s.loc)
+	if startup {
+		if !s.cfg.Schedule.CatchUp {
+			s.skipPassedBefore = now
+		} else {
+			s.skipPassedBefore = time.Time{}
 		}
-		if changed {
-			s.log.Info("课表有变化，立即检查卡片")
-			// Not forced: when the change does not touch today's card, the
-			// fingerprint stays the same and the e-paper is left alone.
-			if _, err := s.Push(ctx, now, PushOptions{}); err != nil {
-				s.log.Warn("课表变化后推送失败", "err", err)
+	}
+	snapshotDigest := snapshotHash(snapshot)
+
+	state, stateErr := s.loadState()
+	if state == nil {
+		s.log.Warn("读取状态失败", "err", stateErr)
+		return
+	}
+	if stateErr != nil {
+		s.log.Warn("补写状态失败", "err", stateErr)
+	}
+
+	if state.LastSnapshotHash != snapshotDigest {
+		s.log.Info("学期表有变化，立即检查卡片")
+		if !state.PushPending {
+			state.PushPending = true
+			if err := s.commitState(state); err != nil {
+				s.log.Warn("记录待推送状态失败", "err", err)
 			}
 		}
 	}
 
-	state, err := store.LoadState(s.cfg.State.File)
-	if err != nil {
-		s.log.Warn("读取状态失败", "err", err)
-		return
-	}
 	slot, due := dueSlot(s.cfg.Schedule.Times, now, state.Slots, s.cfg.Schedule.CatchUp, startup)
-	if !due {
+	if due && !startup && !s.skipPassedBefore.IsZero() {
+		if at, ok := slotTime(slot, now.Location()); !ok || !at.After(s.skipPassedBefore) {
+			due = false
+		}
+	}
+	if !state.PushPending && !due {
 		return
 	}
 	if !s.lastAttempt.IsZero() && now.Sub(s.lastAttempt) < minPushInterval {
+		// Keep both the pending change and the due slot for a later tick.
 		return
 	}
 	s.lastAttempt = now
-	if _, err := s.Push(ctx, now, PushOptions{}); err != nil {
-		s.log.Warn("定时推送失败", "slot", slot, "err", err)
-		// The slot stays unmarked so the next tick retries.
+	result, err := s.Push(ctx, now, PushOptions{})
+	confirmed := result != nil && (result.Pushed || result.Skipped)
+	if err != nil {
+		s.log.Warn("定时推送失败", "slot", slot, "pending", state.PushPending, "err", err)
+		if !confirmed {
+			return
+		}
+	}
+	if !due || !confirmed {
 		return
 	}
-	state, err = store.LoadState(s.cfg.State.File)
-	if err != nil {
+	state, stateErr = s.loadState()
+	if state == nil {
+		s.log.Warn("读取状态失败", "err", stateErr)
 		return
+	}
+	if stateErr != nil {
+		s.log.Warn("补写状态失败", "err", stateErr)
 	}
 	for _, passed := range passedSlots(s.cfg.Schedule.Times, now) {
 		state.Slots[passed] = true
 	}
 	pruneSlots(state.Slots, now.Format("2006-01-02"))
-	_ = store.SaveState(s.cfg.State.File, state)
+	if err := s.commitState(state); err != nil {
+		s.log.Warn("定时推送已成功，但保存状态失败", "slot", slot, "err", err)
+		return
+	}
 	s.log.Info("定时推送完成", "slot", slot)
+}
+
+func slotTime(slot string, loc *time.Location) (time.Time, bool) {
+	at, err := time.ParseInLocation("2006-01-02#15:04", slot, loc)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return at, true
 }
 
 // passedSlots lists today's slot keys whose time already passed.
@@ -385,9 +566,9 @@ func (s *Service) Status() (*Status, error) {
 	if err != nil {
 		return nil, err
 	}
-	state, err := store.LoadState(s.cfg.State.File)
-	if err != nil {
-		return nil, err
+	state, stateErr := s.loadState()
+	if state == nil {
+		return nil, stateErr
 	}
 	view := s.BuildView(snapshot, time.Now())
 	status := &Status{
@@ -396,6 +577,13 @@ func (s *Service) Status() (*Status, error) {
 		View:          view,
 		Fingerprint:   canvas.ViewFingerprint(view),
 		SnapshotEmpty: snapshot == nil,
+	}
+	if stateErr != nil && stateErr.Error() != "" {
+		if status.LastError != "" {
+			status.LastError += "；补写状态文件失败: " + stateErr.Error()
+		} else {
+			status.LastError = "补写状态文件失败: " + stateErr.Error()
+		}
 	}
 	if snapshot != nil {
 		status.SnapshotAt = snapshot.FetchedAt
@@ -419,20 +607,6 @@ func nextExam(snapshot *model.Snapshot, now time.Time, loc *time.Location) strin
 		}
 	}
 	return ""
-}
-
-func snapshotHash(snapshot *model.Snapshot) string {
-	if snapshot == nil {
-		return ""
-	}
-	stable := *snapshot
-	stable.FetchedAt = time.Time{}
-	raw, err := json.Marshal(stable)
-	if err != nil {
-		return ""
-	}
-	sum := sha256.Sum256(raw)
-	return hex.EncodeToString(sum[:])
 }
 
 func sleepCtx(ctx context.Context, wait time.Duration) bool {

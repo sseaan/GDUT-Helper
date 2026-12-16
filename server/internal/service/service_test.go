@@ -27,6 +27,7 @@ func testService(t *testing.T) *Service {
 	cfg.State.Cache = filepath.Join(dir, "cache.json")
 	cfg.State.File = filepath.Join(dir, "state.json")
 	cfg.Holidays.File = ""
+	cfg.Upload.Token = "test-upload-token-0123456789"
 	svc, err := New(cfg, testLogger())
 	if err != nil {
 		t.Fatalf("创建服务失败: %v", err)
@@ -83,8 +84,9 @@ func TestSnapshotHashIgnoresFetchedAt(t *testing.T) {
 	first := &model.Snapshot{Term: "202501", TotalWeeks: 18}
 	second := &model.Snapshot{Term: "202501", TotalWeeks: 18}
 	second.FetchedAt = time.Now()
+	second.Source = "upload"
 	if snapshotHash(first) != snapshotHash(second) {
-		t.Fatal("抓取时间不应影响快照指纹")
+		t.Fatal("抓取时间与来源不应影响快照指纹")
 	}
 	second.TotalWeeks = 19
 	if snapshotHash(first) == snapshotHash(second) {
@@ -117,8 +119,16 @@ func TestPushSkipsUnchangedCard(t *testing.T) {
 	svc.cfg = cfg
 
 	now := time.Now()
-	view := svc.BuildView(nil, now)
-	state := &store.State{Slots: map[string]bool{}, LastHash: canvas.ViewFingerprint(view)}
+	snapshot := testSnapshotAt(now)
+	if err := store.SaveSnapshot(cfg.State.Cache, snapshot); err != nil {
+		t.Fatalf("写缓存: %v", err)
+	}
+	view := svc.BuildView(snapshot, now)
+	state := &store.State{
+		Slots:            map[string]bool{},
+		LastHash:         canvas.ViewFingerprint(view),
+		LastSnapshotHash: snapshotHash(snapshot),
+	}
 	if err := store.SaveState(cfg.State.File, state); err != nil {
 		t.Fatalf("写状态: %v", err)
 	}

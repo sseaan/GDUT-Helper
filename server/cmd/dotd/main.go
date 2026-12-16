@@ -1,4 +1,4 @@
-// Command dotd syncs the GDUT teaching-affairs timetable and keeps a Dot.
+// Command dotd renders the stored GDUT Helper timetable and keeps a Dot.
 // Quote/0 e-paper card up to date.
 package main
 
@@ -20,7 +20,6 @@ import (
 	"github.com/sseaan/GDUT-Helper/server/internal/canvas"
 	"github.com/sseaan/GDUT-Helper/server/internal/config"
 	"github.com/sseaan/GDUT-Helper/server/internal/dot"
-	"github.com/sseaan/GDUT-Helper/server/internal/jxfw"
 	"github.com/sseaan/GDUT-Helper/server/internal/preview"
 	"github.com/sseaan/GDUT-Helper/server/internal/service"
 )
@@ -33,13 +32,11 @@ const usage = `dotd - GDUT Helper 墨水屏推送服务
   dotd [全局参数] <命令> [命令参数]
 
 命令:
-  run       常驻运行：按 schedule.times 推送卡片，并按 refresh_hours 同步教务
-  sync      立即同步一次教务课表与考试
-  push      渲染并推送一次卡片（默认会先按需同步）
+  run       常驻运行：按 schedule.times 推送已存学期表卡片，并提供 PUT /v1/timetable 上传接口
+  push      渲染并推送一次卡片
   render    只渲染：输出 Canvas JSON，可生成 HTML 预览
   devices   列出 API 密钥可访问的设备
-  check     检查配置、缓存与上次推送状态
-  debug-login  诊断教务登录：逐步打印跳转与落地页判定（不打印凭据）
+  check     检查配置、学期表缓存与上次推送状态
   version   打印版本
 
 全局参数:
@@ -49,7 +46,6 @@ const usage = `dotd - GDUT Helper 墨水屏推送服务
 示例:
   dotd -config config.yaml render --html card.html
   dotd -config config.yaml push --dry-run
-  dotd -config config.yaml sync
 `
 
 func main() {
@@ -117,8 +113,6 @@ func dispatch(command string, args []string, configPath string, logger *slog.Log
 		return nil
 	case "run":
 		return runCommand(args, configPath, logger)
-	case "sync":
-		return syncCommand(args, configPath, logger)
 	case "push":
 		return pushCommand(args, configPath, logger)
 	case "render":
@@ -127,8 +121,6 @@ func dispatch(command string, args []string, configPath string, logger *slog.Log
 		return devicesCommand(args, configPath, logger)
 	case "check":
 		return checkCommand(args, configPath, logger)
-	case "debug-login":
-		return debugLoginCommand(args, configPath, logger)
 	default:
 		fmt.Print(usage)
 		return fmt.Errorf("未知命令 %q", command)
@@ -149,33 +141,10 @@ func runCommand(args []string, configPath string, logger *slog.Logger) error {
 	return svc.Run(ctx)
 }
 
-func syncCommand(args []string, configPath string, logger *slog.Logger) error {
-	flags := flag.NewFlagSet("sync", flag.ContinueOnError)
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	svc, err := newService(configPath, logger)
-	if err != nil {
-		return err
-	}
-	snapshot, changed, err := svc.EnsureSnapshot(context.Background(), true)
-	if err != nil {
-		if snapshot != nil {
-			fmt.Println("同步失败，仍保留上次缓存:", snapshot.FetchedAt.In(svc.Location()).Format("2006-01-02 15:04"))
-		}
-		return err
-	}
-	fmt.Printf("学期: %s (%s)\n", snapshot.TermLabel, snapshot.Term)
-	fmt.Printf("开学: %s  总周数: %d\n", snapshot.StartDate, snapshot.TotalWeeks)
-	fmt.Printf("课程: %d 条  考试: %d 场  有变化: %v\n", len(snapshot.Lessons), len(snapshot.Exams), changed)
-	return nil
-}
-
 func pushCommand(args []string, configPath string, logger *slog.Logger) error {
 	flags := flag.NewFlagSet("push", flag.ContinueOnError)
 	force := flags.Bool("force", false, "内容未变化也推送")
 	dryRun := flags.Bool("dry-run", false, "只渲染，不请求 Dot")
-	noSync := flags.Bool("no-sync", false, "跳过教务同步，直接用缓存")
 	html := flags.String("html", "", "同时输出 HTML 预览路径")
 	at := flags.String("at", "", "模拟时间，格式 2006-01-02T15:04")
 	if err := flags.Parse(args); err != nil {
@@ -192,7 +161,6 @@ func pushCommand(args []string, configPath string, logger *slog.Logger) error {
 	result, err := svc.Push(context.Background(), when, service.PushOptions{
 		Force:  *force,
 		DryRun: *dryRun,
-		Sync:   !*noSync,
 	})
 	if result != nil {
 		printView(result.View)
@@ -302,10 +270,10 @@ func checkCommand(args []string, configPath string, logger *slog.Logger) error {
 	}
 	fmt.Printf("时区: %s\n", cfg.Timezone)
 	fmt.Printf("设备: %s  列表: %s\n", orDash(cfg.Dot.DeviceID), cfg.Dot.TaskType)
-	fmt.Printf("推送时间: %s  同步周期: %dh\n", strings.Join(cfg.Schedule.Times, ", "), cfg.Jxfw.RefreshHours)
+	fmt.Printf("推送时间: %s\n", strings.Join(cfg.Schedule.Times, ", "))
 	fmt.Println()
 	if status.SnapshotEmpty {
-		fmt.Println("课表缓存: 尚未同步（先运行 dotd sync）")
+		fmt.Println("课表缓存: 尚未上传学期表（PUT /v1/timetable）")
 	} else {
 		fmt.Printf("课表缓存: %s\n", status.SnapshotAt.In(svc.Location()).Format("2006-01-02 15:04"))
 		fmt.Printf("学期: %s  开学: %s  总周数: %d\n", status.TermLabel, status.StartDate, status.TotalWeeks)
@@ -324,43 +292,6 @@ func checkCommand(args []string, configPath string, logger *slog.Logger) error {
 	}
 	fmt.Println()
 	printView(status.View)
-	return nil
-}
-
-// debugLoginCommand walks the CAS login once and prints the hop trace, which is
-// what "学校改了登录页" usually needs. Credentials never appear in the output.
-func debugLoginCommand(args []string, configPath string, logger *slog.Logger) error {
-	flags := flag.NewFlagSet("debug-login", flag.ContinueOnError)
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	cfg, err := config.Load(configPath)
-	if err != nil {
-		return err
-	}
-	if err := cfg.ValidateJxfw(); err != nil {
-		return err
-	}
-	ctx := context.Background()
-	session, loginErr := jxfw.Login(ctx, cfg.Jxfw.Username, cfg.Jxfw.Password, cfg.Network.Proxy)
-	if session != nil {
-		for _, step := range session.LoginTrace() {
-			fmt.Println(" ", step)
-		}
-	}
-	if loginErr != nil {
-		return loginErr
-	}
-	status, body, err := session.DebugGet(ctx, jxfw.JxfwBase+"/login!welcome.action",
-		jxfw.JxfwBase+"/default!index.action")
-	if err != nil {
-		return err
-	}
-	fmt.Printf("欢迎页: HTTP %d  %d 字节  登录页=%v\n", status, len(body), jxfw.IsLoginPage(body))
-	if jxfw.IsLoginPage(body) {
-		return errors.New("统一认证通过但教务未建立会话")
-	}
-	fmt.Println("会话正常，可以运行 dotd sync")
 	return nil
 }
 
@@ -427,14 +358,6 @@ func parseAt(value string, loc *time.Location) (time.Time, error) {
 }
 
 func hintFor(err error) string {
-	switch jxfw.KindOf(err) {
-	case jxfw.KindCaptcha:
-		return "在浏览器登录一次 jxfw 通过滑块，再重试；服务器不能自动过验证码。"
-	case jxfw.KindCredentials:
-		return "检查 jxfw.username / 密码是否为教务账号（不是统一认证外的其它账号）。"
-	case jxfw.KindSession:
-		return "会话反复失效通常是密码改动或教务维护，稍后重试。"
-	}
 	if errors.Is(err, dot.ErrUnauthorized) {
 		return "在 Dot App 的「更多 → API 密钥」重新生成，并更新 dot.api_key_file。"
 	}

@@ -1,9 +1,9 @@
 // Package holiday holds the term holiday table used for the "distance to
 // holiday" side of the card.
 //
-// jxfw has no holiday data, and the app only knows "the week is out of range".
-// A small hand-maintained YAML file is the honest source: school calendar dates
-// are published once per term and never move silently.
+// The timetable snapshot has no holiday data, and the app only knows "the week
+// is out of range". A small hand-maintained YAML file is the honest source:
+// school calendar dates are published once per term and never move silently.
 package holiday
 
 import (

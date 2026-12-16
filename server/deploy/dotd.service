@@ -12,9 +12,9 @@ WorkingDirectory=/opt/gdutdot
 
 # 密钥通过 systemd 凭据挂载，不出现在 ps 或配置文件里。
 # 配置中引用：
-#   jxfw.password_file: "/run/credentials/dotd.service/jxfw.pass"
+#   upload.token_file:  "/run/credentials/dotd.service/upload.token"
 #   dot.api_key_file:   "/run/credentials/dotd.service/dot.key"
-LoadCredential=jxfw.pass:/etc/dotd/jxfw.pass
+LoadCredential=upload.token:/etc/dotd/upload.token
 LoadCredential=dot.key:/etc/dotd/dot.key
 
 ExecStart=/opt/gdutdot/dotd -config /opt/gdutdot/config.yaml run
@@ -22,7 +22,7 @@ Restart=always
 RestartSec=30s
 TimeoutStopSec=15s
 
-# 只需要出站网络与自己的状态目录。
+# 只需要出站网络、本地上传监听与自己的状态目录。
 NoNewPrivileges=yes
 PrivateTmp=yes
 PrivateDevices=yes

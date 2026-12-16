@@ -2,22 +2,22 @@
 //
 // The app stores everything in RDB and derives presence per week at render
 // time. The server keeps a flatter shape: courses keep their week sets, exams
-// keep absolute times. It is written to disk as JSON so a failed sync never
+// keep absolute times. It is written to disk as JSON so a failed upload never
 // destroys the last good data.
 package model
 
 import "time"
 
-// Snapshot is one semester of jxfw data as last fetched.
+// Snapshot is one semester timetable as last uploaded.
 type Snapshot struct {
 	Term       string    `json:"term"`
 	TermLabel  string    `json:"term_label"`
-	StartDate  string    `json:"start_date"` // yyyy-mm-dd, Monday of week 1
+	StartDate  string    `json:"start_date"` // yyyy-mm-dd, week 1 anchor
 	TotalWeeks int       `json:"total_weeks"`
 	Lessons    []Lesson  `json:"lessons"`
 	Exams      []Exam    `json:"exams"`
 	FetchedAt  time.Time `json:"fetched_at"`
-	Source     string    `json:"source"`
+	Source     string    `json:"source,omitempty"`
 }
 
 // Lesson is one timetable entry with its week set.
@@ -34,7 +34,7 @@ type Lesson struct {
 	Note        string `json:"note,omitempty"`
 }
 
-// Exam is one jxfw exam arrangement.
+// Exam is one exam arrangement.
 type Exam struct {
 	ID     string    `json:"id"`
 	Course string    `json:"course"`
