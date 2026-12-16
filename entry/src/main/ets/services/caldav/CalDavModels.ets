@@ -42,13 +42,20 @@ export interface CalDavConfig {
 export interface CalDavPushResult {
   /** 当前学期展开后的事件总数。 */
   events: number;
-  /** 本次实际写入的事件数。 */
+  /** 本次实际写入成功的事件数。 */
   uploaded: number;
-  /** 本次删除的失效事件数。 */
+  /** 本次实际删除成功的失效事件数。 */
   deleted: number;
   /** 内容没变化、跳过的事件数。 */
   unchanged: number;
   /** 写入/删除失败的事件数。 */
+  failed: number;
+}
+
+export interface CalDavWipeResult {
+  /** 本次实际删除成功的事件数。 */
+  deleted: number;
+  /** 删除失败、仍保留在索引中的事件数。 */
   failed: number;
 }
 

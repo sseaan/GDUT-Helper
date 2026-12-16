@@ -3,6 +3,7 @@ import { asset } from '@kit.AssetStoreKit';
 import { preferences } from '@kit.ArkData';
 import { util } from '@kit.ArkTS';
 import { CalDavConfig, emptyCalDavConfig } from './CalDavModels';
+import { CalDavClient } from './CalDavClient';
 
 const STORE_NAME: string = 'caldav_settings';
 const ASSET_ALIAS: string = 'gdut_helper_caldav_password';
@@ -34,6 +35,18 @@ function assetQuery(): asset.AssetMap {
  * 与统一认证、体测账号一致，不写日志、不进备份。
  */
 export class CalDavSettings {
+  private static queueTail: Promise<void> = Promise.resolve();
+
+  private static async acquire(): Promise<() => void> {
+    const previous: Promise<void> = CalDavSettings.queueTail;
+    let release: () => void = () => {};
+    CalDavSettings.queueTail = new Promise<void>((resolve: () => void) => {
+      release = resolve;
+    });
+    await previous;
+    return release;
+  }
+
   static async load(context: common.Context): Promise<CalDavConfig> {
     const config: CalDavConfig = emptyCalDavConfig();
     try {
@@ -57,6 +70,43 @@ export class CalDavSettings {
   }
 
   static async save(context: common.Context, config: CalDavConfig): Promise<void> {
+    const release: () => void = await CalDavSettings.acquire();
+    try {
+      await CalDavSettings.write(context, config);
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * 仅当当前配置仍是本次推送针对的目标时，才更新推送状态。
+   * 避免旧推送结束时把页面刚保存的新地址/账号/开关覆盖回去。
+   */
+  static async savePushStatus(
+    context: common.Context,
+    url: string,
+    username: string,
+    pushedAt: number,
+    eventCount: number
+  ): Promise<boolean> {
+    const release: () => void = await CalDavSettings.acquire();
+    try {
+      const current: CalDavConfig = await CalDavSettings.load(context);
+      if (CalDavClient.normalize(current.url) !== CalDavClient.normalize(url) ||
+        current.username.trim() !== username.trim()) {
+        return false;
+      }
+      current.lastEtag = '';
+      current.lastPushedAt = pushedAt;
+      current.lastEventCount = eventCount;
+      await CalDavSettings.write(context, current);
+      return true;
+    } finally {
+      release();
+    }
+  }
+
+  private static async write(context: common.Context, config: CalDavConfig): Promise<void> {
     const store = await preferences.getPreferences(context, STORE_NAME);
     await store.put(KEY_URL, config.url);
     await store.put(KEY_USER, config.username);

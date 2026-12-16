@@ -3,7 +3,12 @@ import { HdsNavDestination, HdsNavDestinationTitleMode } from '@kit.UIDesignKit'
 import { AppTheme } from '../../common/Theme';
 import { immersiveTitleBar } from '../../common/TitleBarOptions';
 import { CalDavClient } from '../../services/caldav/CalDavClient';
-import { CalDavConfig, CalDavError, CalDavPushResult } from '../../services/caldav/CalDavModels';
+import {
+  CalDavConfig,
+  CalDavError,
+  CalDavPushResult,
+  CalDavWipeResult
+} from '../../services/caldav/CalDavModels';
 import { CalDavSettings } from '../../services/caldav/CalDavSettings';
 import { CalDavSyncService } from '../../services/caldav/CalDavSyncService';
 
@@ -62,12 +67,27 @@ export struct CalDavPage {
       return false;
     }
     this.url = normalized;
+    const username: string = this.username.trim();
     const config: CalDavConfig = await CalDavSettings.load(this.context());
+    const targetChanged: boolean = CalDavClient.normalize(config.url) !== normalized ||
+      config.username.trim() !== username;
     config.url = normalized;
-    config.username = this.username.trim();
+    config.username = username;
     config.enabled = this.autoPush;
+    if (targetChanged) {
+      config.lastEtag = '';
+      config.lastPushedAt = 0;
+      config.lastEventCount = 0;
+    }
     try {
       await CalDavSettings.save(this.context(), config);
+      if (targetChanged) {
+        this.lastPushedAt = 0;
+        this.lastEventCount = 0;
+        this.status = '';
+        this.progress = '';
+        this.error = '';
+      }
       await CalDavSettings.savePassword(this.password);
       return true;
     } catch (error) {
@@ -131,24 +151,43 @@ export struct CalDavPage {
     }
   }
 
-  private confirmWipe(): void {
+  private async confirmWipe(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.error = '';
+    this.status = '';
+    const config: CalDavConfig = await CalDavSettings.load(this.context());
+    const savedUrl: string = CalDavClient.normalize(config.url);
+    const savedUser: string = config.username.trim();
+    if (savedUrl.length === 0) {
+      this.error = '请先填写并保存日历集合地址';
+      return;
+    }
+    if (CalDavClient.normalize(this.url) !== savedUrl || this.username.trim() !== savedUser) {
+      this.error = '地址或用户名有未保存的修改，请先保存后再清空远端';
+      return;
+    }
+    const target: string = savedUser.length > 0
+      ? `${savedUrl}（账号 ${savedUser}）`
+      : savedUrl;
     this.getUIContext().showAlertDialog({
       title: '清空远端课表',
-      message: '会删除这个日历里由工大助手推送过的事件，其它客户端写的事件不受影响。确定继续？',
+      message: `将删除 ${target} 中由工大助手推送过的事件，其它客户端写的事件不受影响。确定继续？`,
       autoCancel: true,
       buttons: [
         { value: '取消', action: () => {} },
         {
           value: '清空',
           action: () => {
-            this.wipe();
+            this.wipe(savedUrl, savedUser);
           }
         }
       ]
     });
   }
 
-  private async wipe(): Promise<void> {
+  private async wipe(expectedUrl: string, expectedUsername: string): Promise<void> {
     if (this.busy) {
       return;
     }
@@ -156,10 +195,16 @@ export struct CalDavPage {
     this.error = '';
     this.status = '';
     try {
-      const removed: number = await CalDavSyncService.wipeRemote(this.context());
-      this.lastPushedAt = 0;
-      this.lastEventCount = 0;
-      this.status = `已从远端删除 ${removed} 个事件`;
+      const result: CalDavWipeResult = await CalDavSyncService.wipeRemote(
+        this.context(), expectedUrl, expectedUsername);
+      if (result.failed > 0) {
+        this.error = `已删除 ${result.deleted} 个事件，还有 ${result.failed} 个删除失败，可重试清空`;
+        this.toast('部分事件删除失败');
+      } else {
+        this.lastPushedAt = 0;
+        this.lastEventCount = 0;
+        this.status = `已从远端删除 ${result.deleted} 个事件`;
+      }
     } catch (failure) {
       this.error = failure instanceof CalDavError ? failure.message : '清空失败';
     } finally {
@@ -365,6 +410,7 @@ export struct CalDavPage {
     }
     .titleBar(immersiveTitleBar('日历同步'))
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
   }
 }
