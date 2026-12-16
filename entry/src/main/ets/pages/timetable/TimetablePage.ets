@@ -4,6 +4,7 @@ import { ThemeColor } from '../../common/ThemeColor';
 import { AppNavActions } from '../../common/AppNavActions';
 import { CoursePalette } from '../../common/CoursePalette';
 import { CourseSheet } from '../../components/CourseSheet';
+import { RoundIconButton } from '../../components/RoundIconButton';
 import {
   Conflict,
   Course,
@@ -369,58 +370,50 @@ export struct TimetablePage {
   build() {
     Scroll(this.scroller) {
       Column({ space: AppTheme.SPACE_MD }) {
-        Row({ space: AppTheme.SPACE_SM }) {
+        Column({ space: AppTheme.SPACE_XS }) {
           Row({ space: 4 }) {
-            Button({ type: ButtonType.Circle }) {
-              SymbolGlyph($r('sys.symbol.chevron_left'))
-                .fontSize(15)
-                .fontColor([this.semester !== null && this.week > 1 ? AppTheme.TEXT_PRIMARY : AppTheme.TEXT_TERTIARY])
-            }
-            .width(30)
-            .height(30)
-            .padding(0)
-            .backgroundColor(AppTheme.CARD_BG)
-            .enabled(this.semester !== null && this.week > 1)
-            .onClick(() => this.previousWeek())
+            RoundIconButton({
+              icon: $r('sys.symbol.chevron_left'),
+              label: '上一周',
+              isEnabled: this.semester !== null && this.week > 1,
+              onTap: () => this.previousWeek()
+            })
 
             Text(this.semester === null ? $r('app.string.semester_unset') : $r('app.string.week_label', this.week))
               .fontSize(22)
               .fontWeight(FontWeight.Bold)
               .fontColor(AppTheme.TEXT_PRIMARY)
-              .width(118)
+              .width(112)
               .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
               .textAlign(TextAlign.Center)
 
-            Button({ type: ButtonType.Circle }) {
-              SymbolGlyph($r('sys.symbol.chevron_right'))
-                .fontSize(15)
-                .fontColor([this.semester !== null && this.week < (this.semester.totalWeeks)
-                  ? AppTheme.TEXT_PRIMARY : AppTheme.TEXT_TERTIARY])
-            }
-            .width(30)
-            .height(30)
-            .padding(0)
-            .backgroundColor(AppTheme.CARD_BG)
-            .enabled(this.semester !== null && this.week < this.semester.totalWeeks)
-            .onClick(() => this.nextWeek())
+            RoundIconButton({
+              icon: $r('sys.symbol.chevron_right'),
+              label: '下一周',
+              isEnabled: this.semester !== null && this.week < this.semester.totalWeeks,
+              onTap: () => this.nextWeek()
+            })
+            Blank()
+            RoundIconButton({
+              icon: $r('sys.symbol.plus'),
+              label: '添加课程',
+              onTap: () => this.addCourse()
+            })
           }
+          .width('100%')
 
-          Column({ space: 2 }) {
+          Row({ space: AppTheme.SPACE_SM }) {
             Text(this.rangeLabel())
               .fontSize(AppTheme.FONT_CAPTION)
               .fontColor(AppTheme.TEXT_SECONDARY)
+              .maxLines(1)
             Text(this.addWeeksHint())
               .fontSize(9)
               .fontColor(AppTheme.TEXT_TERTIARY)
+              .maxLines(1)
           }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
-
-          SymbolGlyph($r('sys.symbol.plus'))
-            .fontSize(20)
-            .fontColor([AppTheme.TEXT_PRIMARY])
-            .padding(6)
-            .onClick(() => this.addCourse())
+          .width('100%')
         }
         .width('100%')
 

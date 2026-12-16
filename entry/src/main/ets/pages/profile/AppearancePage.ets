@@ -1,16 +1,70 @@
 import { common } from '@kit.AbilityKit';
+import {
+  ColorMetrics,
+  LengthMetrics,
+  SegmentButtonV2Items,
+  TabSegmentButtonV2
+} from '@kit.ArkUI';
 import { HdsNavDestination, HdsNavDestinationTitleMode } from '@kit.UIDesignKit';
 import { AppTheme } from '../../common/Theme';
 import { ImmersiveMaterial } from '../../common/ImmersiveMaterial';
 import { immersiveTitleBar } from '../../common/TitleBarOptions';
 import { AppearanceSettings, ThemeMode } from '../../state/AppearanceSettings';
-import { ThemeColor, ThemeColorId, ThemeColorOption } from '../../common/ThemeColor';
+import { ThemeColor, ThemeColorOption } from '../../common/ThemeColor';
+
+const MODE_OPTIONS: ThemeMode[] = [ThemeMode.SYSTEM, ThemeMode.LIGHT, ThemeMode.DARK];
+const MATERIAL_LEVELS: number[] = [10, 0, 1, 2];
+
+@ComponentV2
+struct AppearanceSegment {
+  @Param forLevel: boolean = false;
+  @Param selectedIndex: number = 0;
+  @Param brandColor: string = '#0A59F7';
+  @Param onBrandColor: string = '#FFFFFF';
+  @Event onSelect: (index: number) => void = () => {};
+  private modeItems: SegmentButtonV2Items = new SegmentButtonV2Items([
+    { text: '跟随系统' },
+    { text: '浅色' },
+    { text: '深色' }
+  ]);
+  private levelItems: SegmentButtonV2Items = new SegmentButtonV2Items([
+    { text: '跟随系统' },
+    { text: '精致' },
+    { text: '柔和' },
+    { text: '流畅' }
+  ]);
+
+  build() {
+    TabSegmentButtonV2({
+      items: this.forLevel ? this.levelItems : this.modeItems,
+      selectedIndex: this.selectedIndex,
+      $selectedIndex: (index: number) => {
+        this.onSelect(index);
+      },
+      itemFontSize: LengthMetrics.fp(13),
+      itemSelectedFontSize: LengthMetrics.fp(13),
+      itemFontColor: ColorMetrics.resourceColor(AppTheme.TEXT_SECONDARY),
+      itemSelectedFontColor: ColorMetrics.resourceColor(this.onBrandColor),
+      itemSelectedBackgroundColor: ColorMetrics.resourceColor(this.brandColor),
+      itemFontWeight: FontWeight.Normal,
+      itemSelectedFontWeight: FontWeight.Medium,
+      itemMinHeight: LengthMetrics.vp(40),
+      buttonMinHeight: LengthMetrics.vp(44),
+      itemPadding: {
+        top: LengthMetrics.vp(6),
+        bottom: LengthMetrics.vp(6),
+        start: LengthMetrics.vp(4),
+        end: LengthMetrics.vp(4)
+      },
+      itemMinFontScale: 0.8,
+      itemMaxFontScale: 1
+    })
+  }
+}
 
 @Component
 struct AppearanceToggleRow {
   @Consume('brandTextColor') brandTextColor: string = '#0A59F7';
-  @Consume('onBrandColor') onBrandColor: string = '#FFFFFF';
-  @Consume('brandColor') brandColor: string = '#0A59F7';
   @Prop icon: Resource;
   @Prop title: string = '';
   @Prop detail: string = '';
@@ -21,17 +75,18 @@ struct AppearanceToggleRow {
   build() {
     Row({ space: 12 }) {
       SymbolGlyph(this.icon)
-        .fontSize(19)
+        .fontSize(20)
         .fontColor([AppTheme.TEXT_SECONDARY])
-      Column({ space: 2 }) {
+      Column({ space: 3 }) {
         Text(this.title)
           .fontSize(AppTheme.FONT_BODY)
           .fontColor(AppTheme.TEXT_PRIMARY)
         if (this.detail.length > 0) {
           Text(this.detail)
-            .fontSize(AppTheme.FONT_TINY)
-            .fontColor(AppTheme.TEXT_TERTIARY)
+            .fontSize(AppTheme.FONT_CAPTION)
+            .fontColor(AppTheme.TEXT_SECONDARY)
             .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
       }
       .alignItems(HorizontalAlign.Start)
@@ -43,8 +98,8 @@ struct AppearanceToggleRow {
         .onChange((value: boolean) => this.onToggle(value))
     }
     .width('100%')
-    .height(this.detail.length > 0 ? 66 : 54)
-    .padding({ left: 16, right: 16 })
+    .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+    .accessibilityText(this.title)
   }
 }
 
@@ -55,78 +110,43 @@ export struct AppearancePage {
   @Consume('brandColor') brandColor: string = '#0A59F7';
   @State mode: ThemeMode = ThemeMode.SYSTEM;
   @StorageLink('themeColorId') themeColorId: string = ThemeColor.DEFAULT;
-  @State immersiveEnabled: boolean = true;
-  @State materialLevel: number = 10;
-  @State handednessEnabled: boolean = true;
+  @StorageLink('immersiveEnabled') immersiveEnabled: boolean = true;
+  @StorageLink('materialLevel') materialLevel: number = 10;
+  @StorageLink('handednessEnabled') handednessEnabled: boolean = true;
+  @State immersiveSupported: boolean = false;
 
   aboutToAppear(): void {
-    this.load();
+    this.immersiveSupported = ImmersiveMaterial.supported();
+    AppearanceSettings.load(this.context()).then((mode: ThemeMode) => {
+      this.mode = mode;
+    }).catch(() => {});
   }
 
   private context(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
 
-  private async load(): Promise<void> {
-    this.mode = await AppearanceSettings.load(this.context());
-    this.themeColorId = AppearanceSettings.themeColorId();
-    this.immersiveEnabled = AppearanceSettings.immersiveEnabled();
-    this.materialLevel = AppearanceSettings.materialLevel();
-    this.handednessEnabled = AppearanceSettings.handednessEnabled();
+  private modeIndex(): number {
+    return Math.max(0, MODE_OPTIONS.indexOf(this.mode));
   }
 
-  private async selectMode(mode: ThemeMode): Promise<void> {
-    this.mode = mode;
-    await AppearanceSettings.set(this.context(), mode);
+  private materialLevelIndex(): number {
+    return Math.max(0, MATERIAL_LEVELS.indexOf(this.materialLevel));
+  }
+
+  private immersiveDetail(): string {
+    if (!this.immersiveSupported) {
+      return '当前设备不支持此效果';
+    }
+    return this.immersiveEnabled ? '标题栏和悬浮控件更通透' : '已关闭，使用系统普通底色';
   }
 
   private async selectThemeColor(id: string): Promise<void> {
     this.themeColorId = id;
     this.brandColor = ThemeColor.of(id);
     this.onBrandColor = ThemeColor.onBrand(id);
+    this.brandTextColor = ThemeColor.text(id);
     await AppearanceSettings.setThemeColor(this.context(), id);
-  }
-
-  private async selectMaterialLevel(level: number): Promise<void> {
-    this.materialLevel = level;
-    await AppearanceSettings.setMaterialLevel(this.context(), level);
-  }
-
-  private materialLevelLabel(level: number): string {
-    if (level === 0) {
-      return '精致';
-    }
-    if (level === 1) {
-      return '柔和';
-    }
-    if (level === 2) {
-      return '流畅';
-    }
-    return '跟随系统';
-  }
-
-  @Builder
-  materialLevelOption(level: number, label: string) {
-    Text(label)
-      .fontSize(AppTheme.FONT_CAPTION)
-      .fontWeight(this.materialLevel === level ? FontWeight.Medium : FontWeight.Normal)
-      .fontColor(this.materialLevel === level ? this.onBrandColor : AppTheme.TEXT_PRIMARY)
-      .height(42)
-      .layoutWeight(1)
-      .textAlign(TextAlign.Center)
-      .backgroundColor(this.materialLevel === level ? this.brandColor : AppTheme.BG)
-      .borderRadius(12)
-      .onClick(() => this.selectMaterialLevel(level))
-  }
-
-  private modeLabel(mode: ThemeMode): string {
-    if (mode === ThemeMode.LIGHT) {
-      return '浅色';
-    }
-    if (mode === ThemeMode.DARK) {
-      return '深色';
-    }
-    return '跟随系统';
   }
 
   @Builder
@@ -138,68 +158,29 @@ export struct AppearancePage {
       .padding({ left: 6, top: 2 })
   }
 
-  @Builder
-  modeCard(mode: ThemeMode) {
-    Column({ space: 6 }) {
-      Text(this.modeLabel(mode))
-        .fontSize(AppTheme.FONT_CAPTION)
-        .fontColor(this.mode === mode ? this.onBrandColor : AppTheme.TEXT_PRIMARY)
-      if (this.mode === mode) {
-        SymbolGlyph($r('sys.symbol.checkmark'))
-          .fontSize(12)
-          .fontColor([this.onBrandColor])
-      } else {
-        Column().height(12)
-      }
-    }
-    .layoutWeight(1)
-    .height(92)
-    .justifyContent(FlexAlign.Center)
-    .backgroundColor(this.mode === mode ? this.brandColor : AppTheme.CARD_BG)
-    .borderRadius(14)
-    .onClick(() => this.selectMode(mode))
-  }
-
-  @Builder
-  infoRow(icon: Resource, title: string, value: string, detail: string) {
-    Row({ space: 12 }) {
-      SymbolGlyph(icon)
-        .fontSize(19)
-        .fontColor([AppTheme.TEXT_SECONDARY])
-      Column({ space: 2 }) {
-        Text(title)
-          .fontSize(AppTheme.FONT_BODY)
-          .fontColor(AppTheme.TEXT_PRIMARY)
-        if (detail.length > 0) {
-          Text(detail)
-            .fontSize(AppTheme.FONT_TINY)
-            .fontColor(AppTheme.TEXT_TERTIARY)
-        }
-      }
-      .alignItems(HorizontalAlign.Start)
-      .layoutWeight(1)
-      Text(value)
-        .fontSize(AppTheme.FONT_CAPTION)
-        .fontColor(AppTheme.TEXT_SECONDARY)
-        .textAlign(TextAlign.End)
-        .maxLines(2)
-    }
-    .width('100%')
-    .height(detail.length > 0 ? 64 : 54)
-    .padding({ left: 16, right: 16 })
-  }
-
   build() {
     HdsNavDestination() {
       Scroll() {
         Column({ space: 14 }) {
           this.sectionLabel('主题模式')
-          Row({ space: 8 }) {
-            this.modeCard(ThemeMode.SYSTEM)
-            this.modeCard(ThemeMode.LIGHT)
-            this.modeCard(ThemeMode.DARK)
+          Column() {
+            AppearanceSegment({
+              selectedIndex: this.modeIndex(),
+              brandColor: this.brandColor,
+              onBrandColor: this.onBrandColor,
+              onSelect: (index: number) => {
+                if (index >= 0 && index < MODE_OPTIONS.length) {
+                  const mode: ThemeMode = MODE_OPTIONS[index];
+                  this.mode = mode;
+                  AppearanceSettings.set(this.context(), mode);
+                }
+              }
+            })
           }
           .width('100%')
+          .padding(AppTheme.CARD_PADDING)
+          .backgroundColor(AppTheme.CARD_BG)
+          .borderRadius(AppTheme.CARD_RADIUS)
 
           this.sectionLabel('主题色')
           Column({ space: 12 }) {
@@ -207,14 +188,15 @@ export struct AppearancePage {
               ForEach(ThemeColor.OPTIONS, (option: ThemeColorOption) => {
                 Column({ space: 6 }) {
                   Stack() {
-                    Circle()
+                    Column()
                       .width(38)
                       .height(38)
-                      .fill(option.value)
+                      .borderRadius(19)
+                      .backgroundColor(option.value)
                     if (this.themeColorId === option.id) {
                       SymbolGlyph($r('sys.symbol.checkmark'))
                         .fontSize(17)
-                        .fontColor([this.onBrandColor])
+                        .fontColor([ThemeColor.onBrand(option.id)])
                     }
                   }
                   .width(44)
@@ -222,100 +204,92 @@ export struct AppearancePage {
                   .borderRadius(22)
                   .border({
                     width: this.themeColorId === option.id ? 2 : 0,
-                    color: this.brandColor
+                    color: this.brandTextColor
                   })
                   .align(Alignment.Center)
                   Text(option.name)
                     .fontSize(AppTheme.FONT_CAPTION)
                     .fontWeight(this.themeColorId === option.id ? FontWeight.Medium : FontWeight.Normal)
                     .fontColor(this.themeColorId === option.id ? this.brandTextColor : AppTheme.TEXT_PRIMARY)
+                    .maxLines(1)
                   Text(option.detail)
                     .fontSize(AppTheme.FONT_TINY)
-                    .fontColor(AppTheme.TEXT_TERTIARY)
+                    .fontColor(AppTheme.TEXT_SECONDARY)
+                    .maxLines(1)
                 }
                 .layoutWeight(1)
                 .padding({ top: 12, bottom: 12 })
                 .backgroundColor(this.themeColorId === option.id
                   ? ThemeColor.alpha(this.brandColor, 0.08) : Color.Transparent)
-                .borderRadius(14)
+                .borderRadius(AppTheme.ROW_RADIUS)
                 .onClick(() => this.selectThemeColor(option.id))
               }, (option: ThemeColorOption) => option.id)
             }
             .width('100%')
-            Text('主题色会应用到按钮、选中态、课程高亮和悬浮栏光效。')
+            Text('用于按钮、选中态和课程高亮。')
               .fontSize(AppTheme.FONT_TINY)
               .fontColor(AppTheme.TEXT_TERTIARY)
               .width('100%')
-              .lineHeight(17)
           }
           .width('100%')
-          .padding(16)
-          .backgroundColor($r('app.color.profile_card_bg'))
-          .borderRadius(18)
-          .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK)
-          .border({ width: 0.5, color: '#66FFFFFF' })
+          .padding(AppTheme.CARD_PADDING)
+          .backgroundColor(AppTheme.CARD_BG)
+          .borderRadius(AppTheme.CARD_RADIUS)
 
-          this.sectionLabel('材质与动效')
+          this.sectionLabel('光感与握姿')
           Column() {
             AppearanceToggleRow({
-              icon: $r('sys.symbol.lock_shield'),
+              icon: $r('sys.symbol.wand_and_stars'),
               title: '沉浸光感',
-              detail: ImmersiveMaterial.supported() ? ImmersiveMaterial.summary() : '当前设备不支持沉浸光感',
+              detail: this.immersiveDetail(),
               isOn: this.immersiveEnabled,
-              isAvailable: ImmersiveMaterial.supported(),
-              onToggle: async (value: boolean) => {
-                this.immersiveEnabled = value;
-                await AppearanceSettings.setImmersive(this.context(), value);
+              isAvailable: this.immersiveSupported,
+              onToggle: (value: boolean) => {
+                AppearanceSettings.setImmersive(this.context(), value);
               }
             })
-            if (this.immersiveEnabled && ImmersiveMaterial.supported()) {
-              Divider().color(AppTheme.DIVIDER).opacity(0.5).margin({ left: 16, right: 16 })
+            if (this.immersiveSupported && this.immersiveEnabled) {
+              Divider().color(AppTheme.DIVIDER).margin({ left: 16, right: 16 })
               Column({ space: 8 }) {
-                Row() {
-                  Text('光感强度')
-                    .fontSize(AppTheme.FONT_BODY)
-                    .fontColor(AppTheme.TEXT_PRIMARY)
-                  Blank()
-                  Text(this.materialLevelLabel(this.materialLevel))
-                    .fontSize(AppTheme.FONT_TINY)
-                    .fontColor(AppTheme.TEXT_SECONDARY)
-                }
-                .width('100%')
-                Row({ space: 6 }) {
-                  this.materialLevelOption(10, '跟随系统')
-                  this.materialLevelOption(0, '精致')
-                  this.materialLevelOption(1, '柔和')
-                  this.materialLevelOption(2, '流畅')
-                }
-                .width('100%')
-                Text('跟随系统会按设备能力自动选择材质精细度。')
-                  .fontSize(AppTheme.FONT_TINY)
-                  .fontColor(AppTheme.TEXT_TERTIARY)
-                  .width('100%')
+                Text('光感强度')
+                  .fontSize(AppTheme.FONT_BODY)
+                  .fontColor(AppTheme.TEXT_PRIMARY)
+                AppearanceSegment({
+                  forLevel: true,
+                  selectedIndex: this.materialLevelIndex(),
+                  brandColor: this.brandColor,
+                  onBrandColor: this.onBrandColor,
+                  onSelect: (index: number) => {
+                    if (index >= 0 && index < MATERIAL_LEVELS.length) {
+                      AppearanceSettings.setMaterialLevel(this.context(), MATERIAL_LEVELS[index]);
+                    }
+                  }
+                })
+                Text('跟随系统会按设备性能自动选择。')
+                  .fontSize(AppTheme.FONT_CAPTION)
+                  .fontColor(AppTheme.TEXT_SECONDARY)
               }
               .width('100%')
-              .padding({ left: 16, right: 16, top: 10, bottom: 14 })
+              .alignItems(HorizontalAlign.Start)
+              .padding({ left: 16, right: 16, top: 12, bottom: 14 })
             }
-            Divider().color(AppTheme.DIVIDER).opacity(0.5).margin({ left: 16, right: 16 })
+            Divider().color(AppTheme.DIVIDER).margin({ left: 16, right: 16 })
             AppearanceToggleRow({
-              icon: $r('sys.symbol.checkmark'),
+              icon: $r('sys.symbol.phone_and_hand'),
               title: '智感握姿',
-              detail: '底部悬浮栏和日历新增按钮跟随左右手',
+              detail: '底栏和日历加号随握姿换边',
               isOn: this.handednessEnabled,
-              onToggle: async (value: boolean) => {
-                this.handednessEnabled = value;
-                await AppearanceSettings.setHandedness(this.context(), value);
+              onToggle: (value: boolean) => {
+                AppearanceSettings.setHandedness(this.context(), value);
               }
             })
           }
           .width('100%')
-          .backgroundColor($r('app.color.profile_card_bg'))
-          .borderRadius(18)
-          .backgroundBlurStyle(BlurStyle.COMPONENT_ULTRA_THICK)
-          .border({ width: 0.5, color: '#66FFFFFF' })
+          .backgroundColor(AppTheme.CARD_BG)
+          .borderRadius(AppTheme.CARD_RADIUS)
           .clip(true)
 
-          Text('主题模式与主题色会立即应用并保存，下次启动时自动恢复。')
+          Text('外观设置会立即应用并保存。')
             .fontSize(AppTheme.FONT_TINY)
             .fontColor(AppTheme.TEXT_TERTIARY)
             .width('100%')
@@ -338,6 +312,7 @@ export struct AppearancePage {
     }
     .titleBar(immersiveTitleBar('外观'))
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
   }
 }

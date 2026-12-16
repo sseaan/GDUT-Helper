@@ -2,7 +2,7 @@ import { common } from '@kit.AbilityKit';
 import { HdsNavDestination, HdsNavDestinationTitleMode } from '@kit.UIDesignKit';
 import { AppTheme } from '../../common/Theme';
 import { CoursePalette } from '../../common/CoursePalette';
-import { immersiveTitleBar } from '../../common/TitleBarOptions';
+import { immersiveTitleBar, titleBarAction } from '../../common/TitleBarOptions';
 import { Course, Semester, weekdayLabel } from '../../domain/model/TimetableModels';
 import { CourseEditParam } from '../../domain/model/NavParams';
 import { TimetableRepository } from '../../data/TimetableRepository';
@@ -214,6 +214,17 @@ export struct CourseEditPage {
     }
   }
 
+  private titleBarOptions(): Record<string, Object> {
+    return immersiveTitleBar(this.param.courseId.length > 0
+      ? $r('app.string.course_edit_title') : $r('app.string.course_add_title'), [
+      titleBarAction($r('app.string.course_save'), $r('sys.symbol.checkmark'), () => {
+        if (!this.loading && !this.saving) {
+          this.save();
+        }
+      }, !this.loading && !this.saving)
+    ]);
+  }
+
   @Builder
   sectionTitle(title: ResourceStr) {
     Text(title)
@@ -415,9 +426,9 @@ export struct CourseEditPage {
       .height('100%')
       .scrollBar(BarState.Off)
     }
-    .titleBar(immersiveTitleBar(this.param.courseId.length > 0
-      ? $r('app.string.course_edit_title') : $r('app.string.course_add_title')))
+    .titleBar(this.titleBarOptions())
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
   }
 }

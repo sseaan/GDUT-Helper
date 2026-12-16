@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { HdsNavDestination, HdsNavDestinationTitleMode } from '@kit.UIDesignKit';
 import { AppTheme } from '../../common/Theme';
-import { immersiveTitleBar } from '../../common/TitleBarOptions';
+import { immersiveTitleBar, titleBarAction } from '../../common/TitleBarOptions';
 import { Event } from '../../domain/model/TimetableModels';
 import { EventEditParam } from '../../domain/model/NavParams';
 import { TimetableRepository } from '../../data/TimetableRepository';
@@ -151,6 +151,17 @@ export struct EventEditPage {
     }
   }
 
+  private titleBarOptions(): Record<string, Object> {
+    return immersiveTitleBar(this.param.eventId.length > 0
+      ? $r('app.string.event_edit_title') : $r('app.string.event_add_title'), [
+      titleBarAction('保存', $r('sys.symbol.checkmark'), () => {
+        if (!this.loading && !this.saving) {
+          this.save();
+        }
+      }, !this.loading && !this.saving)
+    ]);
+  }
+
   @Builder
   fieldLabel(label: ResourceStr) {
     Text(label)
@@ -270,8 +281,9 @@ export struct EventEditPage {
       .height('100%')
       .scrollBar(BarState.Off)
     }
-    .titleBar(immersiveTitleBar(this.param.eventId.length > 0 ? $r('app.string.event_edit_title') : $r('app.string.event_add_title')))
+    .titleBar(this.titleBarOptions())
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
   }
 }

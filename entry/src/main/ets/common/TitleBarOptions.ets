@@ -53,12 +53,13 @@ export function immersiveTitleBar(
 export function titleBarAction(
   label: ResourceStr,
   icon: Resource,
-  action: () => void
+  action: () => void,
+  enabled: boolean = true
 ): Record<string, Object> {
   const item: Record<string, Object> = {
     'label': label,
     'icon': icon,
-    'isEnabled': true,
+    'isEnabled': enabled,
     'action': action
   };
   return { 'content': item };

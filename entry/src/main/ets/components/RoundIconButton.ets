@@ -1,29 +1,59 @@
+import { ImmersiveMaterial } from '../common/ImmersiveMaterial';
 import { AppTheme } from '../common/Theme';
 
-/**
- * Native-looking circular icon button for page-level navigation (previous/next month,
- * previous/next week, add). Uses a system SymbolGlyph rather than a text glyph so it
- * matches the HDS controls and keeps a 36vp touch target.
- */
+const FLOATING_SHADOW: ShadowOptions = {
+  radius: 18,
+  color: '#24000000',
+  offsetY: 6
+};
+
 @Component
 export struct RoundIconButton {
+  @Consume('brandColor') brandColor: string = '#0A59F7';
+  @Consume('brandTextColor') brandTextColor: string = '#0A59F7';
+  @StorageProp('immersiveEnabled') immersiveEnabled: boolean = true;
   @Prop icon: Resource = $r('sys.symbol.chevron_left');
+  @Prop label: string = '';
   @Prop isEnabled: boolean = true;
+  @Prop accent: boolean = false;
+  @Prop floating: boolean = false;
   onTap: () => void = () => {};
 
+  private buttonSize(): number {
+    return this.floating ? 56 : 40;
+  }
+
   build() {
-    Button() {
-      SymbolGlyph(this.icon)
-        .fontSize(18)
-        .fontColor([this.isEnabled ? AppTheme.TEXT_PRIMARY : AppTheme.TEXT_TERTIARY])
+    Stack({ alignContent: Alignment.Center }) {
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph(this.icon)
+          .fontSize(this.floating ? 24 : 18)
+          .fontColor([this.accent ? this.brandTextColor : AppTheme.TEXT_PRIMARY])
+          .hitTestBehavior(HitTestMode.None)
+      }
+      .width(this.buttonSize())
+      .height(this.buttonSize())
+      .padding(0)
+      .borderRadius(this.buttonSize() / 2)
+      .buttonStyle(ButtonStyleMode.TEXTUAL)
+      .systemMaterial(ImmersiveMaterial.control(this.immersiveEnabled, this.brandColor, this.floating))
+      .accessibilityText(this.label)
+      .onClick(() => {
+        if (this.isEnabled) {
+          this.onTap();
+        }
+      })
     }
-    .type(ButtonType.Circle)
-    .width(36)
-    .height(36)
-    .backgroundColor(AppTheme.CARD_BG)
-    .enabled(this.isEnabled)
-    .onClick(() => {
-      this.onTap();
+    .width(this.buttonSize())
+    .height(this.buttonSize())
+    .borderRadius(this.buttonSize() / 2)
+    .backgroundColor(this.floating ? AppTheme.FAB_BG : AppTheme.CARD_BG)
+    .border({
+      width: this.floating ? 0.5 : 0,
+      color: '#80FFFFFF'
     })
+    .shadow(this.floating ? FLOATING_SHADOW : undefined)
+    .enabled(this.isEnabled)
+    .clip(false)
   }
 }
