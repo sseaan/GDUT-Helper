@@ -133,6 +133,7 @@ struct SettingsToggleRow {
   @Prop label: ResourceStr = '';
   @Prop detail: string = '';
   @Prop isOn: boolean = false;
+  @Prop toggleEnabled: boolean = true;
   onToggle: (value: boolean) => void = () => {};
 
   build() {
@@ -155,6 +156,7 @@ struct SettingsToggleRow {
       .layoutWeight(1)
       Toggle({ type: ToggleType.Switch, isOn: this.isOn })
         .selectedColor(this.brandTextColor)
+        .enabled(this.toggleEnabled)
         .onChange((value: boolean) => this.onToggle(value))
     }
     .width('100%')
@@ -191,10 +193,13 @@ export struct ProfilePage {
 
   @StorageLink('remindersEnabled') remindersEnabled: boolean = false;
   @StorageLink('calendarSyncEnabled') calendarSyncEnabled: boolean = false;
+  @State calendarToggling: boolean = false;
+  @State remindersToggling: boolean = false;
 
   aboutToAppear(): void {
-    ReminderService.loadSetting(this.getUIContext().getHostContext() as common.UIAbilityContext);
-    SystemCalendarSyncService.loadSetting(this.getUIContext().getHostContext() as common.UIAbilityContext);
+    const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    ReminderService.loadSetting(context).catch(() => {});
+    SystemCalendarSyncService.loadSetting(context).catch(() => {});
     this.load();
     this.loadIdentity();
     this.loadLoginInfo();
@@ -244,6 +249,120 @@ export struct ProfilePage {
     } catch (error) {
       // Toast failure must not break settings.
     }
+  }
+
+  private isPermissionReason(reason: string): boolean {
+    const text: string = reason.toLowerCase();
+    return text.includes('permission') || text.includes('denied') ||
+      text.includes('not allowed') || reason.includes('权限');
+  }
+
+  private isEntitlementReason(reason: string): boolean {
+    return reason.includes('1700002') || reason.includes('exceeds the limit') ||
+      reason.includes('notification not allowed');
+  }
+
+  private errorReason(error: Error, fallback: string): string {
+    const message: string = (error as Error).message;
+    return typeof message === 'string' && message.length > 0 ? message : fallback;
+  }
+
+  private toastCalendarResult(enabling: boolean, ok: boolean, reason: string): void {
+    if (!ok) {
+      if (!enabling) {
+        this.toast('关闭日历同步未完成，请重试');
+      } else if (reason.length === 0 || this.isPermissionReason(reason)) {
+        this.toast('请先允许日历权限');
+      } else {
+        this.toast('日历同步失败，请重试');
+      }
+      return;
+    }
+    if (!enabling) {
+      if (reason.length > 0) {
+        this.toast('日历同步已关闭，但清理未完成，请稍后重试');
+      }
+      return;
+    }
+    const count: number = SystemCalendarSyncService.lastSyncedCount();
+    if (reason.length > 0) {
+      this.toast(count > 0 ? `已同步 ${count} 个日历事件，部分日程未写入` : '日历同步已开启，部分日程未写入');
+      return;
+    }
+    this.toast(count > 0 ? `已同步 ${count} 个日历事件` : '当前没有可同步的日程');
+  }
+
+  private toastReminderResult(enabling: boolean, ok: boolean, reason: string): void {
+    if (!ok) {
+      if (!enabling) {
+        this.toast('关闭提醒未完成，请重试');
+      } else if (this.isEntitlementReason(reason)) {
+        this.toast('当前签名未开通代理提醒权益，请改用系统日历同步');
+      } else if (reason.length === 0 || this.isPermissionReason(reason)) {
+        this.toast('请先在系统设置中允许通知');
+      } else {
+        this.toast('开启提醒失败，请重试');
+      }
+      return;
+    }
+    if (reason.length === 0) {
+      return;
+    }
+    if (!enabling) {
+      this.toast('提醒已关闭，但清理未完成，请稍后重试');
+    } else if (this.isEntitlementReason(reason)) {
+      this.toast('当前签名未开通代理提醒权益，请改用系统日历同步');
+    } else {
+      this.toast('提醒已开启，但部分提醒未创建');
+    }
+  }
+
+  private async toggleCalendarSync(isOn: boolean): Promise<void> {
+    if (this.calendarToggling || isOn === this.calendarSyncEnabled) {
+      return;
+    }
+    const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    this.calendarToggling = true;
+    let ok: boolean = false;
+    let reason: string = '';
+    try {
+      ok = await SystemCalendarSyncService.setEnabled(context, isOn);
+      reason = SystemCalendarSyncService.lastErrorText();
+    } catch (error) {
+      reason = this.errorReason(error as Error, SystemCalendarSyncService.lastErrorText());
+    } finally {
+      try {
+        await SystemCalendarSyncService.loadSetting(context);
+      } catch (error) {
+        // Keep the reactive setting as-is if reloading fails.
+      }
+      this.calendarToggling = false;
+    }
+    this.toastCalendarResult(isOn, ok, reason);
+  }
+
+  private async toggleReminders(isOn: boolean): Promise<void> {
+    if (this.remindersToggling || isOn === this.remindersEnabled) {
+      return;
+    }
+    const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    this.remindersToggling = true;
+    let ok: boolean = false;
+    let reason: string = '';
+    try {
+      ok = await ReminderService.setEnabled(context, isOn);
+      reason = ReminderService.lastErrorText();
+    } catch (error) {
+      reason = this.errorReason(error as Error, ReminderService.lastErrorText());
+    } finally {
+      try {
+        await ReminderService.loadSetting(context);
+      } catch (error) {
+        // Keep the reactive setting as-is if reloading fails.
+      }
+      this.remindersToggling = false;
+    }
+    this.toastReminderResult(isOn, ok, reason);
   }
 
   private async loadLoginInfo(): Promise<void> {
@@ -654,16 +773,9 @@ export struct ProfilePage {
             label: '系统日历同步',
             detail: '未来 21 天课程写入系统日历',
             isOn: this.calendarSyncEnabled,
+            toggleEnabled: !this.calendarToggling,
             onToggle: async (isOn: boolean) => {
-              const ok: boolean = await SystemCalendarSyncService.setEnabled(
-                this.getUIContext().getHostContext() as common.UIAbilityContext, isOn);
-              this.calendarSyncEnabled = ok ? isOn : false;
-              if (ok && isOn) {
-                const count: number = SystemCalendarSyncService.lastSyncedCount();
-                this.toast(count > 0 ? `已同步 ${count} 个日历事件` : '当前没有可同步的日程');
-              } else if (!ok) {
-                this.toast('请先允许日历权限');
-              }
+              await this.toggleCalendarSync(isOn);
             }
           })
         }
@@ -681,19 +793,9 @@ export struct ProfilePage {
             label: '上课与考试提醒',
             detail: '课程提前 10 分钟、考试提前 30 分钟',
             isOn: this.remindersEnabled,
+            toggleEnabled: !this.remindersToggling,
             onToggle: async (isOn: boolean) => {
-              const ok: boolean = await ReminderService.setEnabled(
-                this.getUIContext().getHostContext() as common.UIAbilityContext, isOn);
-              this.remindersEnabled = ok ? isOn : false;
-              if (!ok) {
-                const reason: string = ReminderService.lastErrorText();
-                if (reason.includes('1700002') || reason.includes('exceeds the limit') ||
-                  reason.includes('notification not allowed')) {
-                  this.toast('当前签名未开通代理提醒权益，请改用系统日历同步');
-                } else {
-                  this.toast('请先在系统设置中允许通知');
-                }
-              }
+              await this.toggleReminders(isOn);
             }
           })
         }
