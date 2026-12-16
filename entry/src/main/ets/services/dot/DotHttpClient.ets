@@ -1,0 +1,200 @@
+import { http } from '@kit.NetworkKit';
+import { util } from '@kit.ArkTS';
+
+const MAX_BODY_BYTES: number = 2 * 1024 * 1024;
+const CONNECT_TIMEOUT: number = 10000;
+const READ_TIMEOUT: number = 20000;
+
+interface DotPushReply {
+  changed?: boolean;
+}
+
+/**
+ * Returns a canonical HTTPS base URL without trailing slashes, or an empty
+ * string when the value is not an HTTPS URL without credentials/query/fragment.
+ */
+export function normalizeDotBaseUrl(value: string): string {
+  if (typeof value !== 'string') {
+    return '';
+  }
+  const raw: string = value.trim();
+  if (raw.length === 0) {
+    return '';
+  }
+  const lower: string = raw.toLowerCase();
+  if (!lower.startsWith('https://')) {
+    return '';
+  }
+  if (/[\s\u0000-\u001f\u007f]/.test(raw) || raw.includes('?') || raw.includes('#') ||
+    raw.includes('\\')) {
+    return '';
+  }
+  const rest: string = raw.substring(8);
+  if (rest.length === 0) {
+    return '';
+  }
+  const slashIndex: number = rest.indexOf('/');
+  const authority: string = slashIndex >= 0 ? rest.substring(0, slashIndex) : rest;
+  let path: string = slashIndex >= 0 ? rest.substring(slashIndex) : '';
+  if (authority.length === 0 || authority.includes('@')) {
+    return '';
+  }
+  let host: string = authority;
+  let port: string = '';
+  if (authority.startsWith('[')) {
+    const closeIndex: number = authority.indexOf(']');
+    if (closeIndex <= 1) {
+      return '';
+    }
+    host = authority.substring(0, closeIndex + 1);
+    const after: string = authority.substring(closeIndex + 1);
+    if (after.length > 0) {
+      if (!after.startsWith(':')) {
+        return '';
+      }
+      port = after.substring(1);
+    }
+  } else {
+    const colonIndex: number = authority.indexOf(':');
+    if (colonIndex >= 0) {
+      if (authority.indexOf(':', colonIndex + 1) >= 0) {
+        return '';
+      }
+      host = authority.substring(0, colonIndex);
+      port = authority.substring(colonIndex + 1);
+    }
+  }
+  if (host.length === 0 || host === '[]') {
+    return '';
+  }
+  if (port.length > 0) {
+    if (!/^\d+$/.test(port)) {
+      return '';
+    }
+    const portNumber: number = Number.parseInt(port, 10);
+    if (portNumber < 1 || portNumber > 65535) {
+      return '';
+    }
+  } else if (authority.endsWith(':')) {
+    return '';
+  }
+  while (path.endsWith('/')) {
+    path = path.substring(0, path.length - 1);
+  }
+  const canonicalAuthority: string = raw.substring(8, 8 + authority.length);
+  return `https://${canonicalAuthority}${path}`;
+}
+
+export function isBlankDotToken(token: string): boolean {
+  return typeof token !== 'string' || token.trim().length === 0;
+}
+
+export function isValidDotToken(token: string): boolean {
+  if (typeof token !== 'string' || token.length < 16) {
+    return false;
+  }
+  for (let index = 0; index < token.length; index++) {
+    const code: number = token.charCodeAt(index);
+    if (code < 0x21 || code > 0x7e) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function dotPayloadByteLength(body: string): number {
+  return new util.TextEncoder().encodeInto(body).length;
+}
+
+function parseReply(response: http.HttpResponse): boolean {
+  const raw: Object | string | ArrayBuffer = response.result;
+  let parsed: Object | null = null;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw) as Object;
+    } catch (error) {
+      throw new Error('服务器响应不是有效 JSON');
+    }
+  } else if (raw instanceof ArrayBuffer) {
+    try {
+      const text: string = new util.TextDecoder('utf-8').decodeToString(new Uint8Array(raw));
+      parsed = JSON.parse(text) as Object;
+    } catch (error) {
+      throw new Error('服务器响应不是有效 JSON');
+    }
+  } else if (raw !== null && raw !== undefined && typeof raw === 'object') {
+    parsed = raw as Object;
+  }
+  if (parsed === null) {
+    throw new Error('服务器响应格式无效');
+  }
+  const reply: DotPushReply = parsed as DotPushReply;
+  if (typeof reply.changed !== 'boolean') {
+    throw new Error('服务器响应缺少 changed 布尔字段');
+  }
+  return reply.changed;
+}
+
+/** PUTs one deterministic timetable document with redirects disabled. */
+export async function putDotTimetable(
+  baseUrl: string,
+  token: string,
+  body: string
+): Promise<boolean> {
+  const normalized: string = normalizeDotBaseUrl(baseUrl);
+  if (normalized.length === 0) {
+    throw new Error('服务地址必须是不含账号、查询参数或片段的 HTTPS 地址');
+  }
+  if (!isValidDotToken(token)) {
+    throw new Error('上传令牌至少需要 16 位可见 ASCII 字符，且不能包含空白');
+  }
+  if (dotPayloadByteLength(body) > MAX_BODY_BYTES) {
+    throw new Error('课表数据超过 2 MiB 上传上限');
+  }
+  const url: string = `${normalized}/v1/timetable`;
+  const client: http.HttpRequest = http.createHttp();
+  let response: http.HttpResponse | null = null;
+  try {
+    const options: http.HttpRequestOptions = {
+      method: http.RequestMethod.PUT,
+      header: {
+        'Authorization': `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      extraData: body,
+      connectTimeout: CONNECT_TIMEOUT,
+      readTimeout: READ_TIMEOUT,
+      expectDataType: http.HttpDataType.STRING,
+      maxRedirects: 0
+    };
+    response = await client.request(url, options);
+  } catch (error) {
+    throw new Error('无法连接上传服务器，请检查网络和服务地址');
+  } finally {
+    try {
+      client.destroy();
+    } catch (error) {
+      // Destroying an already closed request is harmless.
+    }
+  }
+  if (response === null) {
+    throw new Error('无法连接上传服务器，请检查网络和服务地址');
+  }
+  const status: number = response.responseCode;
+  if (status >= 300 && status < 400) {
+    throw new Error('服务器返回重定向，已拒绝继续上传');
+  }
+  if (status === 401 || status === 403) {
+    throw new Error('上传令牌无效或已过期，请更新令牌后重试');
+  }
+  if (status === 404) {
+    throw new Error('上传接口不存在，请检查服务地址');
+  }
+  if (status === 413) {
+    throw new Error('课表数据超过服务器大小限制');
+  }
+  if (status !== 200) {
+    throw new Error(`服务器返回 HTTP ${status}`);
+  }
+  return parseReply(response);
+}
