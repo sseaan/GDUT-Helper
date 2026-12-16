@@ -129,6 +129,7 @@ export struct LibraryLoginPage {
     }
     .titleBar(immersiveTitleBar('登录图书馆'))
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
   }
 }

@@ -247,6 +247,7 @@ export struct CampusNewsPage {
     }
     .titleBar(immersiveTitleBar('校园新闻'))
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
   }
 }

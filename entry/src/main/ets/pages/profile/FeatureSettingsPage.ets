@@ -261,6 +261,7 @@ export struct FeatureSettingsPage {
     }
     .titleBar(immersiveTitleBar('功能设置'))
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
   }
 }

@@ -416,6 +416,7 @@ export struct LibraryBookPage {
     }
     .titleBar(immersiveTitleBar('书目详情'))
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
   }
 }

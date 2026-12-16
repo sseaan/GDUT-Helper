@@ -722,6 +722,7 @@ export struct SelectionTaskPage {
     }
     .titleBar(immersiveTitleBar('抢课任务'))
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
   }
 }

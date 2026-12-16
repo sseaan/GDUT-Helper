@@ -322,6 +322,7 @@ export struct SemesterSetupPage {
     }
     .titleBar(immersiveTitleBar($r('app.string.semester_title')))
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
   }
 }

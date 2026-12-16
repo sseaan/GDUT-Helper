@@ -610,6 +610,7 @@ export struct SelectionPage {
     }
     .titleBar(immersiveTitleBar('选课助手'))
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
     .bindSheet(this.showDetail, this.detailSheet(), {
       height: SheetSize.LARGE,

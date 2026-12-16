@@ -373,6 +373,7 @@ export struct LibraryPage {
     }
     .titleBar(immersiveTitleBar('图书馆'))
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
   }
 }

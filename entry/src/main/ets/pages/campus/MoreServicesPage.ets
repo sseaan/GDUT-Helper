@@ -332,6 +332,7 @@ export struct MoreServicesPage {
     }
     .titleBar(immersiveTitleBar('更多服务'))
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
   }
 }

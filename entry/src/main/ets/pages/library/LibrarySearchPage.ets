@@ -521,6 +521,7 @@ export struct LibrarySearchPage {
     }
     .titleBar(immersiveTitleBar('馆藏检索'))
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
   }
 }

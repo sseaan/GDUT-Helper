@@ -341,6 +341,7 @@ export struct GradesPage {
     }
     .titleBar(immersiveTitleBar($r('app.string.campus_grades')))
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
   }
 }

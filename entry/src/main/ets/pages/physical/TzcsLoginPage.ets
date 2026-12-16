@@ -90,6 +90,7 @@ export struct TzcsLoginPage {
     }
     .titleBar(immersiveTitleBar('体测登录'))
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
   }
 }

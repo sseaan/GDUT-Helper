@@ -451,6 +451,7 @@ export struct PowerPage {
     }
     .titleBar(immersiveTitleBar('电费查询'))
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
   }
 }

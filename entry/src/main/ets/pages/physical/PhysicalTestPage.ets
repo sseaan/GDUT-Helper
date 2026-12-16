@@ -405,6 +405,7 @@ export struct PhysicalTestPage {
     }
     .titleBar(immersiveTitleBar($r('app.string.campus_physical')))
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
   }
 }
