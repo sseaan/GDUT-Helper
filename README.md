@@ -10,7 +10,7 @@
 
 [![HarmonyOS NEXT](https://img.shields.io/badge/HarmonyOS-NEXT-0A59F7?logo=harmonyos&logoColor=white)](https://developer.huawei.com/consumer/cn/harmonyos/)
 [![API](https://img.shields.io/badge/API-26%2B-2FB89A)](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/)
-[![Version](https://img.shields.io/badge/version-1.2.0-black)](https://github.com/sseaan/GDUT-Helper/releases)
+[![Version](https://img.shields.io/badge/version-1.2.1-black)](https://github.com/sseaan/GDUT-Helper/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 [![Build unsigned HAP](https://github.com/sseaan/GDUT-Helper/actions/workflows/build-unsigned.yml/badge.svg)](https://github.com/sseaan/GDUT-Helper/actions/workflows/build-unsigned.yml)
 
@@ -29,7 +29,7 @@
 - 内置图书馆 OPAC，可查看当前借阅和可借额度，并按书名/作者/索书号/ISBN 检索馆藏；
 - 核心功能不依赖自建服务端，账号密码只保存在系统安全存储；可选墨水屏推送需自建 `server/`。
 
-> 当前版本：`1.2.0`<br>
+> 当前版本：`1.2.1`<br>
 > 最低兼容：API 26（HarmonyOS SDK 26.0.0）<br>
 > 开发/测试环境：API 26 / Mate 80 Pro Max 模拟器 / SGT-AL10
 
