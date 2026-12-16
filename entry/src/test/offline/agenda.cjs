@@ -611,6 +611,39 @@ const tests = [
     assert.ok((pageEnv.source.match(/\$\{this\.markerRevision\}/g) || []).length >= 3);
   }],
 
+  ['CalendarPage：确认月份保留日号并处理闰年短月跨年，关闭弹窗且不切换模式', async () => {
+    const pageEnv = loadCalendarPageProbe();
+    const cases = [
+      { from: [2026, 0, 31], target: [2026, 1], expected: [2026, 1, 28], mode: 'month' },
+      { from: [2028, 0, 31], target: [2028, 1], expected: [2028, 1, 29], mode: 'month' },
+      { from: [2026, 2, 31], target: [2026, 3], expected: [2026, 3, 30], mode: 'month' },
+      { from: [2026, 11, 15], target: [2027, 0], expected: [2027, 0, 15], mode: 'week' }
+    ];
+    for (const item of cases) {
+      const probe = makeCalendarProbe(pageEnv, {
+        selectedTime: Date.UTC(...item.from),
+        mode: item.mode,
+        monthPickerVisible: true,
+        weekStripWidth: 0
+      });
+      probe.confirmMonthSelection(...item.target);
+      assert.equal(probe.selectedTime, Date.UTC(...item.expected));
+      assert.equal(probe.monthPickerVisible, false);
+      assert.equal(probe.mode, item.mode);
+    }
+
+    const cancelProbe = makeCalendarProbe(pageEnv, {
+      selectedTime: Date.UTC(2026, 11, 31),
+      mode: 'week',
+      monthPickerVisible: true,
+      weekStripWidth: 0
+    });
+    cancelProbe.closeMonthPicker();
+    assert.equal(cancelProbe.monthPickerVisible, false);
+    assert.equal(cancelProbe.selectedTime, Date.UTC(2026, 11, 31));
+    assert.equal(cancelProbe.mode, 'week');
+  }],
+
   ['CalendarPage：旧 load 乱序不覆盖新快照，失败/无学期清理旧数据与缓存', async () => {
     const raceEnv = loadCalendarPageProbe();
     const deferredRepo = createDeferredRepository();

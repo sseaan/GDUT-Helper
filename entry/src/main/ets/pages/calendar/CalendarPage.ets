@@ -1,9 +1,12 @@
 import { common } from '@kit.AbilityKit';
+import { uiMaterial } from '@kit.ArkUI';
 import { AppTheme } from '../../common/Theme';
+import { ImmersiveMaterial } from '../../common/ImmersiveMaterial';
 import { ThemeColor } from '../../common/ThemeColor';
 import { AppNavActions } from '../../common/AppNavActions';
 import { CoursePalette } from '../../common/CoursePalette';
-import { CalendarViewCapsule } from '../../components/CalendarViewCapsule';
+import { CalendarTodayButton, CalendarViewCapsule } from '../../components/CalendarViewCapsule';
+import { CalendarMonthPicker } from '../../components/CalendarMonthPicker';
 import { CourseSheet } from '../../components/CourseSheet';
 import { RoundIconButton } from '../../components/RoundIconButton';
 import { HandednessState } from '../../state/HandednessState';
@@ -26,10 +29,25 @@ interface CalendarCell {
   date: Date;
 }
 
+interface MonthPickerPopupStateChangeEvent {
+  isVisible: boolean;
+}
+
 function todayUtc(): Date {
   const now: Date = new Date();
   return new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
 }
+
+const MONTH_PICKER_RADIUS: number = 24;
+const MONTH_PICKER_FALLBACK_SHADOW: ShadowOptions = {
+  radius: 18,
+  color: '#24000000',
+  offsetY: 6
+};
+const MONTH_PICKER_NO_SHADOW: ShadowOptions = {
+  radius: -1,
+  color: '#00000000'
+};
 
 @Component
 export struct CalendarPage {
@@ -40,7 +58,8 @@ export struct CalendarPage {
   @StorageLink('timetableRevision') @Watch('onRevisionChange') revision: number = 0;
   @StorageLink('clockTick') @Watch('onClockTick') clockTick: number = 0;
   @StorageLink('handednessEnabled') @Watch('syncHandedness') handednessEnabled: boolean = true;
-  @Prop @Watch('syncHandedness') visible: boolean = false;
+  @StorageProp('immersiveEnabled') @Watch('onImmersiveEnabledChange') immersiveEnabled: boolean = true;
+  @Prop @Watch('onPageVisibleChange') visible: boolean = false;
   @State semester: Semester | null = null;
   @State selectedTime: number = todayUtc().getTime();
   @State mode: string = 'month';
@@ -48,6 +67,8 @@ export struct CalendarPage {
   @State courses: Course[] = [];
   @State selectedCourse: ExpandedCourse | null = null;
   @State showSheet: boolean = false;
+  @State private monthPickerVisible: boolean = false;
+  @State private monthPickerMaterialReady: boolean = false;
   @State sheetMode: string = 'course';
   @State weekStripWidth: number = 0;
   @State weekHighlightX: number = 0;
@@ -56,6 +77,7 @@ export struct CalendarPage {
   @State dbEvents: Event[] = [];
   @State private markerRevision: number = 0;
   @State private fabOnLeft: boolean = false;
+  private monthPickerMaterial: uiMaterial.Material | undefined = undefined;
   private handedness: HandednessState | null = null;
   private weekdays: string[] = ['一', '二', '三', '四', '五', '六', '日'];
   private weekdayShort: string[] = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -81,11 +103,30 @@ export struct CalendarPage {
   }
 
   aboutToDisappear(): void {
+    this.monthPickerVisible = false;
     if (this.handedness !== null) {
       this.handedness.dispose();
       this.handedness = null;
     }
     this.fabOnLeft = false;
+  }
+
+  onPageVisibleChange(): void {
+    this.syncHandedness();
+    if (!this.visible) {
+      this.monthPickerVisible = false;
+    }
+  }
+
+  onImmersiveEnabledChange(): void {
+    if (this.monthPickerVisible) {
+      this.refreshMonthPickerMaterial();
+    }
+  }
+
+  private refreshMonthPickerMaterial(): void {
+    this.monthPickerMaterial = ImmersiveMaterial.control(this.immersiveEnabled, this.brandColor, true);
+    this.monthPickerMaterialReady = this.monthPickerMaterial !== undefined;
   }
 
   onRevisionChange(): void {
@@ -208,6 +249,29 @@ export struct CalendarPage {
   private monthLabel(): string {
     const month: Date = this.currentMonth();
     return `${month.getUTCFullYear()}年${month.getUTCMonth() + 1}月`;
+  }
+
+  private toggleMonthPicker(): void {
+    if (this.monthPickerVisible) {
+      this.monthPickerVisible = false;
+      return;
+    }
+    this.refreshMonthPickerMaterial();
+    this.monthPickerVisible = true;
+  }
+
+  private closeMonthPicker(): void {
+    this.monthPickerVisible = false;
+  }
+
+  private confirmMonthSelection(year: number, monthIndex: number): void {
+    const selected: Date = this.selectedDate();
+    const targetYear: number = year;
+    const targetMonth: number = Math.max(0, Math.min(11, Math.floor(monthIndex)));
+    const lastDay: number = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+    const day: number = Math.min(selected.getUTCDate(), lastDay);
+    this.selectDate(new Date(Date.UTC(targetYear, targetMonth, day)));
+    this.monthPickerVisible = false;
   }
 
   private weeks(): CalendarCell[][] {
@@ -701,6 +765,24 @@ export struct CalendarPage {
   }
 
   @Builder
+  monthPickerPopupBuilder() {
+    if (this.monthPickerVisible) {
+      CalendarMonthPicker({
+        year: this.selectedDate().getUTCFullYear(),
+        monthIndex: this.selectedDate().getUTCMonth(),
+        brandColor: this.brandColor,
+        brandTextColor: this.brandTextColor,
+        onCancel: () => {
+          this.closeMonthPicker();
+        },
+        onConfirm: (year: number, monthIndex: number) => {
+          this.confirmMonthSelection(year, monthIndex);
+        }
+      })
+    }
+  }
+
+  @Builder
   sheetBuilder() {
     if (this.sheetMode === 'add') {
       this.addSheetBuilder()
@@ -714,32 +796,52 @@ export struct CalendarPage {
       Scroll() {
         Column({ space: AppTheme.SPACE_LG }) {
           Row() {
-            Column({ space: 2 }) {
+            Row({ space: 2 }) {
               Text(this.monthLabel())
                 .fontSize(AppTheme.FONT_DISPLAY)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(AppTheme.TEXT_PRIMARY)
                 .maxLines(1)
+                .minFontSize(18)
+                .maxFontSize(AppTheme.FONT_DISPLAY)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .flexShrink(1)
+              SymbolGlyph($r('sys.symbol.chevron_down'))
+                .fontSize(14)
+                .fontColor([AppTheme.TEXT_SECONDARY])
             }
-            .alignItems(HorizontalAlign.Start)
+            .height(44)
             .layoutWeight(1)
+            .alignItems(VerticalAlign.Center)
+            .accessibilityGroup(true)
+            .accessibilityText(`${this.monthLabel()}，选择年月`)
+            .onClick(() => {
+              this.toggleMonthPicker();
+            })
+            .bindPopup(this.monthPickerVisible, {
+              builder: this.monthPickerPopupBuilder(),
+              placement: Placement.BottomLeft,
+              width: 288,
+              radius: MONTH_PICKER_RADIUS,
+              popupColor: this.monthPickerMaterialReady ? Color.Transparent : AppTheme.CARD_BG,
+              enableArrow: false,
+              backgroundBlurStyle: this.monthPickerMaterialReady ? BlurStyle.NONE : BlurStyle.COMPONENT_THIN,
+              shadow: this.monthPickerMaterialReady ? MONTH_PICKER_NO_SHADOW : MONTH_PICKER_FALLBACK_SHADOW,
+              systemMaterial: this.monthPickerMaterial,
+              outlineWidth: 0,
+              borderWidth: 0,
+              autoCancel: true,
+              focusable: true,
+              onStateChange: (event: MonthPickerPopupStateChangeEvent) => {
+                this.monthPickerVisible = event.isVisible;
+              }
+            })
 
             Row({ space: 8 }) {
               if (!this.isTodayDate(this.selectedDate())) {
-                Button({ type: ButtonType.Circle }) {
-                  Text('今')
-                    .fontSize(AppTheme.FONT_CAPTION)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.brandTextColor)
-                    .hitTestBehavior(HitTestMode.None)
-                }
-                .width(40)
-                .height(40)
-                .padding(0)
-                .backgroundColor(AppTheme.CARD_BG)
-                .accessibilityText('回到今天')
-                .onClick(() => this.goToday())
+                CalendarTodayButton({
+                  onTap: () => this.goToday()
+                })
               }
 
               CalendarViewCapsule({
