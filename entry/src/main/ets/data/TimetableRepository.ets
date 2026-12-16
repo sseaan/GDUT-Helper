@@ -14,6 +14,101 @@ import {
 import { defaultPeriods } from '../domain/model/Periods';
 import { Database } from './Database';
 
+
+async function execSql(
+  context: common.Context,
+  tx: relationalStore.Transaction | undefined,
+  sql: string,
+  args: Array<relationalStore.ValueType> = []
+): Promise<void> {
+  if (tx !== undefined) {
+    await tx.execute(sql, args);
+    return;
+  }
+  const store: relationalStore.RdbStore = await Database.get(context);
+  await store.executeSql(sql, args);
+}
+
+async function queryRows(
+  context: common.Context,
+  tx: relationalStore.Transaction | undefined,
+  predicates: relationalStore.RdbPredicates
+): Promise<relationalStore.ResultSet> {
+  if (tx !== undefined) {
+    return tx.query(predicates);
+  }
+  const store: relationalStore.RdbStore = await Database.get(context);
+  return store.query(predicates);
+}
+
+async function querySqlRows(
+  context: common.Context,
+  tx: relationalStore.Transaction | undefined,
+  sql: string,
+  args: Array<relationalStore.ValueType> = []
+): Promise<relationalStore.ResultSet> {
+  if (tx !== undefined) {
+    return tx.querySql(sql, args);
+  }
+  const store: relationalStore.RdbStore = await Database.get(context);
+  return store.querySql(sql, args);
+}
+
+async function insertRow(
+  context: common.Context,
+  tx: relationalStore.Transaction | undefined,
+  table: string,
+  values: relationalStore.ValuesBucket
+): Promise<void> {
+  let rowId: number = 0;
+  if (tx !== undefined) {
+    rowId = await tx.insert(table, values);
+  } else {
+    const store: relationalStore.RdbStore = await Database.get(context);
+    rowId = await store.insert(table, values);
+  }
+  if (rowId < 0) {
+    throw new Error(`写入失败: ${table}`);
+  }
+}
+
+async function updateSingleRow(
+  context: common.Context,
+  tx: relationalStore.Transaction | undefined,
+  table: string,
+  values: relationalStore.ValuesBucket,
+  predicates: relationalStore.RdbPredicates
+): Promise<void> {
+  let affected: number = 0;
+  if (tx !== undefined) {
+    affected = await tx.update(values, predicates);
+  } else {
+    const store: relationalStore.RdbStore = await Database.get(context);
+    affected = await store.update(values, predicates);
+  }
+  if (affected < 1) {
+    throw new Error(`更新失败: ${table}`);
+  }
+}
+
+async function deleteRows(
+  context: common.Context,
+  tx: relationalStore.Transaction | undefined,
+  predicates: relationalStore.RdbPredicates
+): Promise<number> {
+  let affected: number = 0;
+  if (tx !== undefined) {
+    affected = await tx.delete(predicates);
+  } else {
+    const store: relationalStore.RdbStore = await Database.get(context);
+    affected = await store.delete(predicates);
+  }
+  if (affected < 0) {
+    throw new Error('删除失败');
+  }
+  return affected;
+}
+
 function text(rs: relationalStore.ResultSet, name: string): string {
   const index: number = rs.getColumnIndex(name);
   return index < 0 ? '' : rs.getString(index);
@@ -93,11 +188,13 @@ function eventFromRow(rs: relationalStore.ResultSet): Event {
 }
 
 export class TimetableRepository {
-  static async getCurrentSemester(context: common.Context): Promise<Semester | null> {
-    const store: relationalStore.RdbStore = await Database.get(context);
+  static async getCurrentSemester(
+    context: common.Context,
+    tx?: relationalStore.Transaction
+  ): Promise<Semester | null> {
     const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('semesters');
     predicates.equalTo('is_current', 1);
-    const result: relationalStore.ResultSet = await store.query(predicates);
+    const result: relationalStore.ResultSet = await queryRows(context, tx, predicates);
     try {
       if (result.goToFirstRow()) {
         return semesterFromRow(result);
@@ -108,11 +205,14 @@ export class TimetableRepository {
     }
   }
 
-  static async getSemester(context: common.Context, id: string): Promise<Semester | null> {
-    const store: relationalStore.RdbStore = await Database.get(context);
+  static async getSemester(
+    context: common.Context,
+    id: string,
+    tx?: relationalStore.Transaction
+  ): Promise<Semester | null> {
     const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('semesters');
     predicates.equalTo('id', id);
-    const result: relationalStore.ResultSet = await store.query(predicates);
+    const result: relationalStore.ResultSet = await queryRows(context, tx, predicates);
     try {
       return result.goToFirstRow() ? semesterFromRow(result) : null;
     } finally {
@@ -120,17 +220,20 @@ export class TimetableRepository {
     }
   }
 
-  static async findSemesterByTermCode(context: common.Context, termCode: string): Promise<Semester | null> {
+  static async findSemesterByTermCode(
+    context: common.Context,
+    termCode: string,
+    tx?: relationalStore.Transaction
+  ): Promise<Semester | null> {
     const code: string = termCode.trim();
     if (code.length === 0) {
       return null;
     }
-    const store: relationalStore.RdbStore = await Database.get(context);
     const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('semesters');
     predicates.equalTo('term_code', code);
     predicates.orderByDesc('is_current');
     predicates.orderByDesc('updated_at');
-    const result: relationalStore.ResultSet = await store.query(predicates);
+    const result: relationalStore.ResultSet = await queryRows(context, tx, predicates);
     try {
       return result.goToFirstRow() ? semesterFromRow(result) : null;
     } finally {
@@ -155,12 +258,15 @@ export class TimetableRepository {
     }
   }
 
-  static async listPeriods(context: common.Context, semesterId: string): Promise<Period[]> {
-    const store: relationalStore.RdbStore = await Database.get(context);
+  static async listPeriods(
+    context: common.Context,
+    semesterId: string,
+    tx?: relationalStore.Transaction
+  ): Promise<Period[]> {
     const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('periods');
     predicates.equalTo('semester_id', semesterId);
     predicates.orderByAsc('period_index');
-    const result: relationalStore.ResultSet = await store.query(predicates);
+    const result: relationalStore.ResultSet = await queryRows(context, tx, predicates);
     const periods: Period[] = [];
     try {
       while (result.goToNextRow()) {
@@ -178,9 +284,13 @@ export class TimetableRepository {
   }
 
   /** Restores a semester preserving its ID and current flag. */
-  static async saveSemester(context: common.Context, semester: Semester): Promise<void> {
-    const store: relationalStore.RdbStore = await Database.get(context);
-    const existing: Semester | null = await TimetableRepository.getSemester(context, semester.id);
+  static async saveSemester(
+    context: common.Context,
+    semester: Semester,
+    tx?: relationalStore.Transaction
+  ): Promise<void> {
+    const existing: Semester | null =
+      await TimetableRepository.getSemester(context, semester.id, tx);
     const values: relationalStore.ValuesBucket = {
       'id': semester.id,
       'name': semester.name,
@@ -194,11 +304,11 @@ export class TimetableRepository {
     if (existing !== null) {
       const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('semesters');
       predicates.equalTo('id', semester.id);
-      await store.update(values, predicates);
+      await updateSingleRow(context, tx, 'semesters', values, predicates);
     } else {
-      await store.insert('semesters', values);
+      await insertRow(context, tx, 'semesters', values);
     }
-    const periods: Period[] = await TimetableRepository.listPeriods(context, semester.id);
+    const periods: Period[] = await TimetableRepository.listPeriods(context, semester.id, tx);
     if (periods.length === 0) {
       for (const period of defaultPeriods(semester.id)) {
         const periodValues: relationalStore.ValuesBucket = {
@@ -207,13 +317,16 @@ export class TimetableRepository {
           'start_time': period.startTime,
           'end_time': period.endTime
         };
-        await store.insert('periods', periodValues);
+        await insertRow(context, tx, 'periods', periodValues);
       }
     }
   }
 
-  static async savePeriod(context: common.Context, period: Period): Promise<void> {
-    const store: relationalStore.RdbStore = await Database.get(context);
+  static async savePeriod(
+    context: common.Context,
+    period: Period,
+    tx?: relationalStore.Transaction
+  ): Promise<void> {
     const values: relationalStore.ValuesBucket = {
       'semester_id': period.semesterId,
       'period_index': period.index,
@@ -223,7 +336,7 @@ export class TimetableRepository {
     const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('periods');
     predicates.equalTo('semester_id', period.semesterId);
     predicates.equalTo('period_index', period.index);
-    const result: relationalStore.ResultSet = await store.query(predicates);
+    const result: relationalStore.ResultSet = await queryRows(context, tx, predicates);
     let exists: boolean = false;
     try {
       exists = result.goToFirstRow();
@@ -231,32 +344,34 @@ export class TimetableRepository {
       result.close();
     }
     if (exists) {
-      await store.update(values, predicates);
+      await updateSingleRow(context, tx, 'periods', values, predicates);
     } else {
-      await store.insert('periods', values);
+      await insertRow(context, tx, 'periods', values);
     }
   }
 
-  static async clearAllData(context: common.Context): Promise<void> {
-    const store: relationalStore.RdbStore = await Database.get(context);
-    await store.executeSql('DELETE FROM course_tombstones');
-    await store.executeSql('DELETE FROM events');
-    await store.executeSql('DELETE FROM course_exceptions');
-    await store.executeSql('DELETE FROM courses');
-    await store.executeSql('DELETE FROM periods');
-    await store.executeSql('DELETE FROM semesters');
+  static async clearAllData(
+    context: common.Context,
+    tx?: relationalStore.Transaction
+  ): Promise<void> {
+    await execSql(context, tx, 'DELETE FROM course_tombstones');
+    await execSql(context, tx, 'DELETE FROM events');
+    await execSql(context, tx, 'DELETE FROM course_exceptions');
+    await execSql(context, tx, 'DELETE FROM courses');
+    await execSql(context, tx, 'DELETE FROM periods');
+    await execSql(context, tx, 'DELETE FROM semesters');
   }
 
   static async updateSemesterStartDate(
     context: common.Context,
     id: string,
-    startDate: string
+    startDate: string,
+    tx?: relationalStore.Transaction
   ): Promise<void> {
-    const store: relationalStore.RdbStore = await Database.get(context);
     const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('semesters');
     predicates.equalTo('id', id);
     const values: relationalStore.ValuesBucket = { 'start_date': startDate, 'updated_at': Date.now() };
-    await store.update(values, predicates);
+    await updateSingleRow(context, tx, 'semesters', values, predicates);
   }
 
   static async updateSemesterTermCode(
@@ -274,16 +389,16 @@ export class TimetableRepository {
   static async updateSemesterTotalWeeks(
     context: common.Context,
     id: string,
-    totalWeeks: number
+    totalWeeks: number,
+    tx?: relationalStore.Transaction
   ): Promise<void> {
     if (totalWeeks < 1 || totalWeeks > 30) {
       return;
     }
-    const store: relationalStore.RdbStore = await Database.get(context);
     const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('semesters');
     predicates.equalTo('id', id);
     const values: relationalStore.ValuesBucket = { 'total_weeks': totalWeeks, 'updated_at': Date.now() };
-    await store.update(values, predicates);
+    await updateSingleRow(context, tx, 'semesters', values, predicates);
   }
 
   /**
@@ -297,13 +412,20 @@ export class TimetableRepository {
     name: string,
     startDate: string,
     totalWeeks: number,
-    termCode: string
+    termCode: string,
+    tx?: relationalStore.Transaction
   ): Promise<Semester> {
-    const store: relationalStore.RdbStore = await Database.get(context);
+    if (tx === undefined) {
+      return Database.transaction(context,
+        (transaction: relationalStore.Transaction): Promise<Semester> =>
+          TimetableRepository.ensureSemesterForTerm(
+            context, id, name, startDate, totalWeeks, termCode, transaction));
+    }
     const code: string = termCode.trim();
-    let existing: Semester | null = await TimetableRepository.findSemesterByTermCode(context, code);
+    let existing: Semester | null =
+      await TimetableRepository.findSemesterByTermCode(context, code, tx);
     if (existing === null && id.length > 0) {
-      existing = await TimetableRepository.getSemester(context, id);
+      existing = await TimetableRepository.getSemester(context, id, tx);
     }
     const now: number = Date.now();
     const actualId: string = existing !== null ? existing.id : id;
@@ -317,7 +439,7 @@ export class TimetableRepository {
     }
     resolvedWeeks = Math.min(30, resolvedWeeks);
     const createdAt: number = existing !== null && existing.createdAt > 0 ? existing.createdAt : now;
-    await store.executeSql('UPDATE semesters SET is_current = 0');
+    await execSql(context, tx, 'UPDATE semesters SET is_current = 0');
     const values: relationalStore.ValuesBucket = {
       'id': actualId,
       'name': resolvedName,
@@ -331,11 +453,11 @@ export class TimetableRepository {
     if (existing !== null) {
       const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('semesters');
       predicates.equalTo('id', actualId);
-      await store.update(values, predicates);
+      await updateSingleRow(context, tx, 'semesters', values, predicates);
     } else {
-      await store.insert('semesters', values);
+      await insertRow(context, tx, 'semesters', values);
     }
-    const periods: Period[] = await TimetableRepository.listPeriods(context, actualId);
+    const periods: Period[] = await TimetableRepository.listPeriods(context, actualId, tx);
     if (periods.length === 0) {
       for (const period of defaultPeriods(actualId)) {
         const periodValues: relationalStore.ValuesBucket = {
@@ -344,7 +466,7 @@ export class TimetableRepository {
           'start_time': period.startTime,
           'end_time': period.endTime
         };
-        await store.insert('periods', periodValues);
+        await insertRow(context, tx, 'periods', periodValues);
       }
     }
     return {
@@ -364,12 +486,18 @@ export class TimetableRepository {
     name: string,
     startDate: string,
     totalWeeks: number,
-    termCode: string
+    termCode: string,
+    tx?: relationalStore.Transaction
   ): Promise<Semester> {
-    const store: relationalStore.RdbStore = await Database.get(context);
+    if (tx === undefined) {
+      return Database.transaction(context,
+        (transaction: relationalStore.Transaction): Promise<Semester> =>
+          TimetableRepository.createSemester(
+            context, name, startDate, totalWeeks, termCode, transaction));
+    }
     const id: string = util.generateRandomUUID();
     const now: number = Date.now();
-    await store.executeSql('UPDATE semesters SET is_current = 0');
+    await execSql(context, tx, 'UPDATE semesters SET is_current = 0');
     const values: relationalStore.ValuesBucket = {
       'id': id,
       'name': name,
@@ -380,7 +508,7 @@ export class TimetableRepository {
       'created_at': now,
       'updated_at': now
     };
-    await store.insert('semesters', values);
+    await insertRow(context, tx, 'semesters', values);
     for (const period of defaultPeriods(id)) {
       const periodValues: relationalStore.ValuesBucket = {
         'semester_id': period.semesterId,
@@ -388,7 +516,7 @@ export class TimetableRepository {
         'start_time': period.startTime,
         'end_time': period.endTime
       };
-      await store.insert('periods', periodValues);
+      await insertRow(context, tx, 'periods', periodValues);
     }
     return {
       id: id,
@@ -402,21 +530,32 @@ export class TimetableRepository {
     };
   }
 
-  static async setCurrentSemester(context: common.Context, id: string): Promise<void> {
-    const store: relationalStore.RdbStore = await Database.get(context);
-    await store.executeSql('UPDATE semesters SET is_current = 0');
+  static async setCurrentSemester(
+    context: common.Context,
+    id: string,
+    tx?: relationalStore.Transaction
+  ): Promise<void> {
+    if (tx === undefined) {
+      return Database.transaction(context,
+        (transaction: relationalStore.Transaction): Promise<void> =>
+          TimetableRepository.setCurrentSemester(context, id, transaction));
+    }
+    await execSql(context, tx, 'UPDATE semesters SET is_current = 0');
     const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('semesters');
     predicates.equalTo('id', id);
     const values: relationalStore.ValuesBucket = { 'is_current': 1, 'updated_at': Date.now() };
-    await store.update(values, predicates);
+    await updateSingleRow(context, tx, 'semesters', values, predicates);
   }
 
-  static async listCourses(context: common.Context, semesterId: string): Promise<Course[]> {
-    const store: relationalStore.RdbStore = await Database.get(context);
+  static async listCourses(
+    context: common.Context,
+    semesterId: string,
+    tx?: relationalStore.Transaction
+  ): Promise<Course[]> {
     const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('courses');
     predicates.equalTo('semester_id', semesterId);
     predicates.orderByAsc('weekday');
-    const result: relationalStore.ResultSet = await store.query(predicates);
+    const result: relationalStore.ResultSet = await queryRows(context, tx, predicates);
     const resultList: Course[] = [];
     try {
       while (result.goToNextRow()) {
@@ -457,20 +596,23 @@ export class TimetableRepository {
   static async updateCourseContent(
     context: common.Context,
     courseId: string,
-    content: string
+    content: string,
+    tx?: relationalStore.Transaction
   ): Promise<void> {
     if (content.length === 0) {
       return;
     }
-    const store: relationalStore.RdbStore = await Database.get(context);
     const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('courses');
     predicates.equalTo('id', courseId);
     const values: relationalStore.ValuesBucket = { 'content': content, 'updated_at': Date.now() };
-    await store.update(values, predicates);
+    await updateSingleRow(context, tx, 'courses', values, predicates);
   }
 
-  static async saveCourse(context: common.Context, course: Course): Promise<string> {
-    const store: relationalStore.RdbStore = await Database.get(context);
+  static async saveCourse(
+    context: common.Context,
+    course: Course,
+    tx?: relationalStore.Transaction
+  ): Promise<string> {
     const id: string = course.id.length > 0 ? course.id : util.generateRandomUUID();
     const now: number = Date.now();
     const values: relationalStore.ValuesBucket = {
@@ -494,7 +636,7 @@ export class TimetableRepository {
     if (course.id.length > 0) {
       const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('courses');
       predicates.equalTo('id', id);
-      const result: relationalStore.ResultSet = await store.query(predicates);
+      const result: relationalStore.ResultSet = await queryRows(context, tx, predicates);
       try {
         exists = result.goToFirstRow();
       } finally {
@@ -504,52 +646,62 @@ export class TimetableRepository {
     if (exists) {
       const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('courses');
       predicates.equalTo('id', id);
-      await store.update(values, predicates);
+      await updateSingleRow(context, tx, 'courses', values, predicates);
     } else {
-      await store.insert('courses', values);
+      await insertRow(context, tx, 'courses', values);
     }
     return id;
   }
 
 
   /** Removes a synced course without creating a user tombstone. */
-  static async deleteSyncedCourse(context: common.Context, courseId: string): Promise<void> {
-    const store: relationalStore.RdbStore = await Database.get(context);
+  static async deleteSyncedCourse(
+    context: common.Context,
+    courseId: string,
+    tx?: relationalStore.Transaction
+  ): Promise<void> {
     const exceptionPredicates: relationalStore.RdbPredicates =
       new relationalStore.RdbPredicates('course_exceptions');
     exceptionPredicates.equalTo('course_id', courseId);
-    await store.delete(exceptionPredicates);
+    await deleteRows(context, tx, exceptionPredicates);
     const coursePredicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('courses');
     coursePredicates.equalTo('id', courseId);
-    await store.delete(coursePredicates);
+    await deleteRows(context, tx, coursePredicates);
   }
 
   static async deleteExceptionsForWeek(
     context: common.Context,
     semesterId: string,
-    week: number
+    week: number,
+    tx?: relationalStore.Transaction
   ): Promise<void> {
-    const store: relationalStore.RdbStore = await Database.get(context);
     const sql: string =
       'DELETE FROM course_exceptions WHERE week = ? AND source = ? AND course_id IN ' +
       '(SELECT id FROM courses WHERE semester_id = ? AND source = ?)';
-    await store.executeSql(sql, [week, 'SYNC', semesterId, 'IMPORT']);
+    await execSql(context, tx, sql, [week, 'SYNC', semesterId, 'IMPORT']);
   }
 
   static async deleteExamEventsExcept(
     context: common.Context,
     semesterId: string,
-    externalIds: string[]
+    externalIds: string[],
+    term: string,
+    tx?: relationalStore.Transaction
   ): Promise<number> {
-    const store: relationalStore.RdbStore = await Database.get(context);
+    const trimmedTerm: string = term.trim();
+    if (trimmedTerm.length === 0) {
+      throw new Error('缺少教务学期代码，拒绝清理考试');
+    }
+    const prefix: string = `jxfw-exam:${trimmedTerm}:`;
     const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('events');
     predicates.equalTo('semester_id', semesterId);
     predicates.equalTo('category', 'EXAM');
     predicates.equalTo('source', 'IMPORT');
+    predicates.beginsWith('external_id', prefix);
     if (externalIds.length > 0) {
       predicates.notIn('external_id', externalIds);
     }
-    return store.delete(predicates);
+    return deleteRows(context, tx, predicates);
   }
 
   static async deleteCourse(context: common.Context, courseId: string): Promise<void> {
@@ -567,9 +719,14 @@ export class TimetableRepository {
     await store.delete(coursePredicates);
   }
 
-  static async listExceptions(context: common.Context, semesterId: string): Promise<CourseException[]> {
-    const store: relationalStore.RdbStore = await Database.get(context);
-    const result: relationalStore.ResultSet = await store.querySql(
+  static async listExceptions(
+    context: common.Context,
+    semesterId: string,
+    tx?: relationalStore.Transaction
+  ): Promise<CourseException[]> {
+    const result: relationalStore.ResultSet = await querySqlRows(
+      context,
+      tx,
       'SELECT e.* FROM course_exceptions e INNER JOIN courses c ON e.course_id = c.id WHERE c.semester_id = ?',
       [semesterId]
     );
@@ -587,14 +744,14 @@ export class TimetableRepository {
   static async getException(
     context: common.Context,
     courseId: string,
-    week: number
+    week: number,
+    tx?: relationalStore.Transaction
   ): Promise<CourseException | null> {
-    const store: relationalStore.RdbStore = await Database.get(context);
     const predicates: relationalStore.RdbPredicates =
       new relationalStore.RdbPredicates('course_exceptions');
     predicates.equalTo('course_id', courseId);
     predicates.equalTo('week', week);
-    const result: relationalStore.ResultSet = await store.query(predicates);
+    const result: relationalStore.ResultSet = await queryRows(context, tx, predicates);
     try {
       return result.goToFirstRow() ? exceptionFromRow(result) : null;
     } finally {
@@ -604,11 +761,11 @@ export class TimetableRepository {
 
   static async saveException(
     context: common.Context,
-    exception: CourseException
+    exception: CourseException,
+    tx?: relationalStore.Transaction
   ): Promise<string> {
-    const store: relationalStore.RdbStore = await Database.get(context);
     const existing: CourseException | null =
-      await TimetableRepository.getException(context, exception.courseId, exception.week);
+      await TimetableRepository.getException(context, exception.courseId, exception.week, tx);
     const id: string = existing !== null ? existing.id : util.generateRandomUUID();
     const now: number = Date.now();
     const values: relationalStore.ValuesBucket = {
@@ -629,9 +786,9 @@ export class TimetableRepository {
       const predicates: relationalStore.RdbPredicates =
         new relationalStore.RdbPredicates('course_exceptions');
       predicates.equalTo('id', id);
-      await store.update(values, predicates);
+      await updateSingleRow(context, tx, 'course_exceptions', values, predicates);
     } else {
-      await store.insert('course_exceptions', values);
+      await insertRow(context, tx, 'course_exceptions', values);
     }
     return id;
   }
@@ -644,12 +801,15 @@ export class TimetableRepository {
     await store.delete(predicates);
   }
 
-  static async listEvents(context: common.Context, semesterId: string): Promise<Event[]> {
-    const store: relationalStore.RdbStore = await Database.get(context);
+  static async listEvents(
+    context: common.Context,
+    semesterId: string,
+    tx?: relationalStore.Transaction
+  ): Promise<Event[]> {
     const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('events');
     predicates.equalTo('semester_id', semesterId);
     predicates.orderByAsc('start_time');
-    const result: relationalStore.ResultSet = await store.query(predicates);
+    const result: relationalStore.ResultSet = await queryRows(context, tx, predicates);
     const events: Event[] = [];
     try {
       while (result.goToNextRow()) {
@@ -680,8 +840,11 @@ export class TimetableRepository {
     await store.delete(predicates);
   }
 
-  static async upsertEvent(context: common.Context, event: Event): Promise<void> {
-    const store: relationalStore.RdbStore = await Database.get(context);
+  static async upsertEvent(
+    context: common.Context,
+    event: Event,
+    tx?: relationalStore.Transaction
+  ): Promise<void> {
     const now: number = Date.now();
     const values: relationalStore.ValuesBucket = {
       'id': event.id.length > 0 ? event.id : util.generateRandomUUID(),
@@ -702,7 +865,7 @@ export class TimetableRepository {
       const predicates: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('events');
       predicates.equalTo('semester_id', event.semesterId);
       predicates.equalTo('external_id', event.externalId);
-      const result: relationalStore.ResultSet = await store.query(predicates);
+      const result: relationalStore.ResultSet = await queryRows(context, tx, predicates);
       let existingId: string = '';
       try {
         if (result.goToFirstRow()) {
@@ -716,20 +879,22 @@ export class TimetableRepository {
         const updatePredicates: relationalStore.RdbPredicates =
           new relationalStore.RdbPredicates('events');
         updatePredicates.equalTo('id', existingId);
-        await store.update(values, updatePredicates);
+        await updateSingleRow(context, tx, 'events', values, updatePredicates);
         return;
       }
     }
-    await store.insert('events', values);
+    await insertRow(context, tx, 'events', values);
   }
 
   static async addTombstone(
     context: common.Context,
     semesterId: string,
-    courseKey: string
+    courseKey: string,
+    tx?: relationalStore.Transaction
   ): Promise<void> {
-    const store: relationalStore.RdbStore = await Database.get(context);
-    await store.executeSql(
+    await execSql(
+      context,
+      tx,
       'INSERT OR REPLACE INTO course_tombstones(semester_id, course_key, created_at) VALUES(?, ?, ?)',
       [semesterId, courseKey, Date.now()]
     );

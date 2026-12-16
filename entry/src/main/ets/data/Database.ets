@@ -19,8 +19,48 @@ export class Database {
     if (Database.opening === null) {
       Database.opening = Database.open(context);
     }
-    Database.store = await Database.opening;
-    return Database.store;
+    const opening: Promise<relationalStore.RdbStore> = Database.opening;
+    try {
+      Database.store = await opening;
+      return Database.store;
+    } catch (error) {
+      if (Database.opening === opening) {
+        Database.opening = null;
+      }
+      if (error instanceof Error) {
+        throw error;
+      }
+      throw new Error('打开数据库失败');
+    }
+  }
+
+  static async transaction<T>(
+    context: common.Context,
+    action: (tx: relationalStore.Transaction) => Promise<T>
+  ): Promise<T> {
+    const store: relationalStore.RdbStore = await Database.get(context);
+    let tx: relationalStore.Transaction | null = null;
+    try {
+      tx = await store.createTransaction();
+      const result: T = await action(tx);
+      await tx.commit();
+      return result;
+    } catch (error) {
+      if (tx === null) {
+        const detail: string = error instanceof Error && error.message.length > 0
+          ? error.message : '未知错误';
+        throw new Error(`创建数据库事务失败：${detail}`);
+      }
+      try {
+        await tx.rollback();
+      } catch (rollbackError) {
+        // Preserve the original failure from the transaction body or commit.
+      }
+      if (error instanceof Error) {
+        throw error;
+      }
+      throw new Error('事务执行失败');
+    }
   }
 
   private static async open(context: common.Context): Promise<relationalStore.RdbStore> {
@@ -111,8 +151,41 @@ export class Database {
     await store.executeSql('CREATE INDEX IF NOT EXISTS idx_course_semester ON courses(semester_id)');
   }
 
+  private static async hasColumn(
+    store: relationalStore.RdbStore,
+    table: string,
+    column: string
+  ): Promise<boolean> {
+    try {
+      let result: relationalStore.ResultSet | null = null;
+      try {
+        result = await store.querySql(`PRAGMA table_info(${table})`);
+        const nameIndex: number = result.getColumnIndex('name');
+        if (nameIndex < 0) {
+          return false;
+        }
+        while (result.goToNextRow()) {
+          if (result.getString(nameIndex) === column) {
+            return true;
+          }
+        }
+        return false;
+      } finally {
+        if (result !== null) {
+          result.close();
+        }
+      }
+    } catch (error) {
+      const detail: string = error instanceof Error && error.message.length > 0
+        ? error.message : '未知错误';
+      throw new Error(`读取数据库列 ${table}.${column} 失败：${detail}`);
+    }
+  }
+
   private static async migrateV2(store: relationalStore.RdbStore): Promise<void> {
-    await store.executeSql("ALTER TABLE semesters ADD COLUMN term_code TEXT NOT NULL DEFAULT ''");
+    if (!(await Database.hasColumn(store, 'semesters', 'term_code'))) {
+      await store.executeSql("ALTER TABLE semesters ADD COLUMN term_code TEXT NOT NULL DEFAULT ''");
+    }
     await store.executeSql(
       `CREATE TABLE IF NOT EXISTS events (
         id TEXT PRIMARY KEY,
@@ -144,13 +217,17 @@ export class Database {
   }
 
   private static async migrateV3(store: relationalStore.RdbStore): Promise<void> {
-    await store.executeSql("ALTER TABLE courses ADD COLUMN content TEXT NOT NULL DEFAULT ''");
+    if (!(await Database.hasColumn(store, 'courses', 'content'))) {
+      await store.executeSql("ALTER TABLE courses ADD COLUMN content TEXT NOT NULL DEFAULT ''");
+    }
   }
 
   private static async migrateV4(store: relationalStore.RdbStore): Promise<void> {
-    await store.executeSql(
-      "ALTER TABLE course_exceptions ADD COLUMN source TEXT NOT NULL DEFAULT 'MANUAL'"
-    );
+    if (!(await Database.hasColumn(store, 'course_exceptions', 'source'))) {
+      await store.executeSql(
+        "ALTER TABLE course_exceptions ADD COLUMN source TEXT NOT NULL DEFAULT 'MANUAL'"
+      );
+    }
   }
 
   /** v5: 选课任务 / 抢课队列 / 运行日志。 */
