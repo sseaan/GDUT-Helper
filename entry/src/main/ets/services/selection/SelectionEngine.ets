@@ -10,7 +10,7 @@ import { LocalNotificationService } from '../notification/LocalNotificationServi
 import { TimetableSyncService } from '../sync/TimetableSyncService';
 import { TimetableState } from '../../state/TimetableState';
 import { SelectionState } from '../../state/SelectionState';
-import { SelectionClock } from './SelectionClock';
+import { SelectionClock, SelectionWait } from './SelectionClock';
 import {
   SELECTION_MAX_ATTEMPTS,
   SELECTION_MAX_LOGS,
@@ -66,6 +66,8 @@ export class SelectionEngine {
   private static suspendRequestId: number = -1;
   private static context: common.Context | null = null;
   private static runContext: common.UIAbilityContext | null = null;
+  private static waitSignal: SelectionWait | null = null;
+  private static runId: number = 0;
 
   static isActive(): boolean {
     return SelectionEngine.active;
@@ -87,11 +89,20 @@ export class SelectionEngine {
   }
 
   static stop(message: string = '已手动停止'): void {
-    if (!SelectionEngine.active) {
+    if (!SelectionEngine.active || SelectionEngine.isTerminalPhase(SelectionEngine.snapshot.phase)) {
       return;
     }
     SelectionEngine.cancelRequested = true;
+    const wait: SelectionWait | null = SelectionEngine.waitSignal;
+    if (wait !== null) {
+      wait.cancel();
+    }
     SelectionEngine.patch({ message: message });
+  }
+
+  private static isTerminalPhase(phase: string): boolean {
+    return phase === SelectionRunPhase.DONE || phase === SelectionRunPhase.PARTIAL ||
+      phase === SelectionRunPhase.STOPPED || phase === SelectionRunPhase.FAILED;
   }
 
   /**
@@ -102,23 +113,27 @@ export class SelectionEngine {
     if (SelectionEngine.active) {
       return;
     }
+    const runId: number = ++SelectionEngine.runId;
+    const wait: SelectionWait = new SelectionWait();
     SelectionEngine.active = true;
     SelectionEngine.cancelRequested = false;
     SelectionEngine.context = context;
     SelectionEngine.runContext = context;
+    SelectionEngine.waitSignal = wait;
     SelectionEngine.snapshot = emptyRunSnapshot();
     SelectionEngine.snapshot.total = plan.queue.filter((item: SelectionQueueItem) =>
       item.state === SelectionQueueState.PENDING).length;
     SelectionEngine.snapshot.startAt = plan.task.startAt;
     SelectionEngine.snapshot.phase = SelectionRunPhase.ARMED;
     SelectionEngine.publish();
-    SelectionEngine.run(context, plan).catch((error: Error) => {
+    SelectionEngine.run(context, plan, runId, wait).catch((error: Error) => {
       hilog.error(0x0000, TAG, 'run failed: %{public}s', error.message);
-      SelectionEngine.finish(context, SelectionRunPhase.FAILED, error.message);
+      SelectionEngine.finish(context, SelectionRunPhase.FAILED, error.message, runId);
     });
   }
 
-  private static async run(context: common.UIAbilityContext, plan: SelectionRunPlan): Promise<void> {
+  private static async run(context: common.UIAbilityContext, plan: SelectionRunPlan,
+    runId: number, wait: SelectionWait): Promise<void> {
     const task: SelectionTask = plan.task;
     let pending: SelectionQueueItem[] = plan.queue.filter((item: SelectionQueueItem) =>
       item.state === SelectionQueueState.PENDING);
@@ -141,17 +156,17 @@ export class SelectionEngine {
         await SelectionEngine.warmUp(pending);
       } catch (error) {
         SelectionEngine.finish(context, SelectionRunPhase.FAILED,
-          '教务会话已失效，请回到「教务同步」重新登录后再试');
+          '教务会话已失效，请回到「教务同步」重新登录后再试', runId);
         return;
       }
       if (pending.length === 0) {
-        SelectionEngine.finish(context, SelectionRunPhase.DONE, '队列为空，无需抢课');
+        SelectionEngine.finish(context, SelectionRunPhase.DONE, '队列为空，无需抢课', runId);
         return;
       }
       const targetLocal: number = SelectionClock.toLocal(task.startAt) - LEAD_MS;
-      const wait: boolean = await SelectionEngine.waitForTarget(targetLocal);
-      if (!wait) {
-        SelectionEngine.finish(context, SelectionRunPhase.STOPPED, '已手动停止');
+      const reached: boolean = await SelectionEngine.waitForTarget(targetLocal, wait);
+      if (!reached) {
+        SelectionEngine.finish(context, SelectionRunPhase.STOPPED, '已手动停止', runId);
         return;
       }
       await SelectionRepository.setTaskStatus(context, SelectionRunPhase.RUNNING);
@@ -238,7 +253,7 @@ export class SelectionEngine {
             unknownInRow = 0;
             await SelectionRepository.updateQueueItem(context, item.id, item.state,
               record.result.message, item.attempts);
-            await SelectionClock.sleep(Math.min(task.intervalMs, 400));
+            await SelectionClock.sleep(Math.min(task.intervalMs, 400), wait);
             continue;
           }
           if (outcome === SelectionOutcome.SESSION) {
@@ -259,7 +274,7 @@ export class SelectionEngine {
               SelectionEngine.cancelRequested = true;
               break;
             }
-            await SelectionClock.sleep(Math.min(1000 * consecutiveErrors, 5000));
+            await SelectionClock.sleep(Math.min(1000 * consecutiveErrors, 5000), wait);
             continue;
           }
           unknownInRow++;
@@ -279,35 +294,48 @@ export class SelectionEngine {
             SelectionEngine.cancelRequested = true;
             break;
           }
-          await SelectionClock.sleep(Math.min(task.intervalMs * 2, 3000));
+          await SelectionClock.sleep(Math.min(task.intervalMs * 2, 3000), wait);
         }
         if (SelectionEngine.cancelRequested) {
           break;
         }
-        await SelectionClock.sleep(task.intervalMs);
+        await SelectionClock.sleep(task.intervalMs, wait);
       }
 
       if (SelectionEngine.cancelRequested) {
         SelectionEngine.finish(context, fatal ? SelectionRunPhase.FAILED : SelectionRunPhase.STOPPED,
-          stopMessage.length > 0 ? stopMessage : '已手动停止');
+          stopMessage.length > 0 ? stopMessage : '已手动停止', runId);
         return;
       }
       if (pending.length === 0) {
         const remaining: SelectionQueueItem[] = await SelectionRepository.listQueue(context);
+        if (SelectionEngine.cancelRequested || wait.isCancelled()) {
+          SelectionEngine.finish(context, SelectionRunPhase.STOPPED, '已手动停止', runId);
+          return;
+        }
         const failed: number = remaining.filter((item: SelectionQueueItem) =>
           item.state !== SelectionQueueState.SUCCESS && item.state !== SelectionQueueState.ALREADY).length;
-        await SelectionEngine.syncTimetable(context, task);
+        const synced: boolean = await SelectionEngine.syncTimetable(context, task, wait);
+        if (!synced) {
+          SelectionEngine.finish(context, SelectionRunPhase.STOPPED, '已手动停止', runId);
+          return;
+        }
         SelectionEngine.finish(context,
           failed === 0 ? SelectionRunPhase.DONE : SelectionRunPhase.PARTIAL,
-          failed === 0 ? '全部课程已选上' : `${success} 门已选上，${failed} 门未完成`);
+          failed === 0 ? '全部课程已选上' : `${success} 门已选上，${failed} 门未完成`, runId);
         return;
       }
       SelectionEngine.finish(context, SelectionRunPhase.FAILED,
-        stopMessage.length > 0 ? stopMessage : '已达到单次运行上限（30 分钟 / 2400 次请求）');
+        stopMessage.length > 0 ? stopMessage : '已达到单次运行上限（30 分钟 / 2400 次请求）', runId);
     } finally {
-      SelectionEngine.active = false;
+      if (SelectionEngine.waitSignal === wait) {
+        wait.cancel();
+        SelectionEngine.waitSignal = null;
+      }
+      SelectionEngine.releaseSuspendDelay();
       const screenContext: common.UIAbilityContext =
         SelectionEngine.runContext === null ? context : SelectionEngine.runContext;
+      SelectionEngine.runContext = null;
       await SelectionEngine.keepScreenOn(screenContext, false);
       try {
         await SelectionRepository.setTaskStatus(context,
@@ -315,6 +343,9 @@ export class SelectionEngine {
             ? SelectionRunPhase.STOPPED : SelectionEngine.snapshot.phase);
       } catch (error) {
         hilog.warn(0x0000, TAG, 'persist status failed: %{public}s', (error as Error).message);
+      }
+      if (SelectionEngine.runId === runId) {
+        SelectionEngine.active = false;
       }
     }
   }
@@ -361,9 +392,9 @@ export class SelectionEngine {
     }
   }
 
-  private static async waitForTarget(targetLocal: number): Promise<boolean> {
+  private static async waitForTarget(targetLocal: number, wait: SelectionWait): Promise<boolean> {
     for (;;) {
-      if (SelectionEngine.cancelRequested) {
+      if (SelectionEngine.cancelRequested || wait.isCancelled()) {
         return false;
       }
       const remain: number = targetLocal - Date.now();
@@ -372,20 +403,21 @@ export class SelectionEngine {
       }
       if (remain <= 30000 && SelectionEngine.runContext !== null && !SelectionEngine.screenKept) {
         await SelectionEngine.keepScreenOn(SelectionEngine.runContext, true);
+        if (SelectionEngine.cancelRequested || wait.isCancelled()) {
+          return false;
+        }
       }
       const seconds: number = Math.ceil(remain / 1000);
       SelectionEngine.patch({
         message: remain > 1500 ? `等待开始 · 剩余 ${seconds} 秒` : '即将提交…'
       });
       if (remain > 1500) {
-        await SelectionClock.sleep(Math.min(remain - 800, 1000));
+        await SelectionClock.sleep(Math.min(remain - 800, 1000), wait);
       } else if (remain > 60) {
-        await SelectionClock.sleep(Math.min(remain - 45, 50));
+        await SelectionClock.sleep(Math.min(remain - 45, 50), wait);
       } else {
-        while (Date.now() < targetLocal) {
-          // 末段忙等，误差控制在个位数毫秒。
-        }
-        return !SelectionEngine.cancelRequested;
+        const reached: boolean = await SelectionClock.sleepUntilCancelable(targetLocal, wait);
+        return reached && !SelectionEngine.cancelRequested;
       }
     }
   }
@@ -410,10 +442,14 @@ export class SelectionEngine {
   }
 
   private static finish(context: common.UIAbilityContext, phase: SelectionRunPhase,
-    message: string): void {
+    message: string, runId: number): void {
+    if (runId !== SelectionEngine.runId) {
+      return;
+    }
     SelectionEngine.snapshot.phase = phase;
     SelectionEngine.patch({ message: message });
     SelectionEngine.publish();
+    SelectionEngine.releaseSuspendDelay();
     SelectionState.bumpQueue();
     const persistContext: common.Context | null = SelectionEngine.context;
     if (persistContext !== null) {
@@ -445,21 +481,36 @@ export class SelectionEngine {
     AppStorage.setOrCreate(SELECTION_RUN_KEY, JSON.stringify(SelectionEngine.snapshot));
   }
 
-  private static async syncTimetable(context: common.UIAbilityContext, task: SelectionTask): Promise<void> {
+  private static async syncTimetable(context: common.UIAbilityContext, task: SelectionTask,
+    wait: SelectionWait): Promise<boolean> {
     if (!task.syncAfter) {
-      return;
+      return !SelectionEngine.cancelRequested && !wait.isCancelled();
+    }
+    if (SelectionEngine.cancelRequested || wait.isCancelled()) {
+      return false;
     }
     SelectionEngine.patch({ message: '正在同步课表…' });
     try {
-      await SelectionClock.sleep(END_SETTLE_MS);
+      await SelectionClock.sleep(END_SETTLE_MS, wait);
+      if (SelectionEngine.cancelRequested || wait.isCancelled()) {
+        return false;
+      }
       const semester: Semester | null = await TimetableRepository.getCurrentSemester(context);
+      if (SelectionEngine.cancelRequested || wait.isCancelled()) {
+        return false;
+      }
       if (semester === null) {
-        return;
+        return true;
       }
       await TimetableSyncService.fullSync(context, semester);
+      if (SelectionEngine.cancelRequested || wait.isCancelled()) {
+        return false;
+      }
       TimetableState.bump();
+      return true;
     } catch (error) {
       hilog.warn(0x0000, TAG, 'sync after selection failed: %{public}s', (error as Error).message);
+      return !SelectionEngine.cancelRequested && !wait.isCancelled();
     }
   }
 
@@ -477,19 +528,38 @@ export class SelectionEngine {
     }
   }
 
+  private static releaseSuspendDelay(): void {
+    const requestId: number = SelectionEngine.suspendRequestId;
+    SelectionEngine.suspendRequestId = -1;
+    if (requestId < 0) {
+      return;
+    }
+    try {
+      backgroundTaskManager.cancelSuspendDelay(requestId);
+    } catch (error) {
+      // 任务可能已自然结束；释放后不再重复取消。
+    }
+  }
+
   /**
    * 退到后台时申请短时任务（单次最多 3 分钟），尽量把这轮抢完；
    * 超过配额系统会挂起进程，回到前台后由快照显示实际状态。
    */
   static onAppBackground(context: common.Context): void {
     SelectionEngine.context = context;
-    if (!SelectionEngine.active || SelectionEngine.suspendRequestId >= 0) {
+    if (!SelectionEngine.active || SelectionEngine.suspendRequestId >= 0 ||
+      SelectionEngine.isTerminalPhase(SelectionEngine.snapshot.phase)) {
       return;
     }
+    const runId: number = SelectionEngine.runId;
     try {
       const info: backgroundTaskManager.DelaySuspendInfo = backgroundTaskManager.requestSuspendDelay(
         '抢课任务进行中',
         () => {
+          if (runId !== SelectionEngine.runId || !SelectionEngine.active ||
+            SelectionEngine.isTerminalPhase(SelectionEngine.snapshot.phase)) {
+            return;
+          }
           SelectionEngine.patch({ message: '后台时限将到，回到应用可继续查看结果' });
         });
       SelectionEngine.suspendRequestId = info.requestId;
@@ -500,14 +570,6 @@ export class SelectionEngine {
   }
 
   static onAppForeground(): void {
-    if (SelectionEngine.suspendRequestId < 0) {
-      return;
-    }
-    try {
-      backgroundTaskManager.cancelSuspendDelay(SelectionEngine.suspendRequestId);
-    } catch (error) {
-      // 任务可能已自然结束。
-    }
-    SelectionEngine.suspendRequestId = -1;
+    SelectionEngine.releaseSuspendDelay();
   }
 }

@@ -57,6 +57,24 @@ function queueFromRow(rs: relationalStore.ResultSet): SelectionQueueItem {
   };
 }
 
+async function insertOrReplace(
+  context: common.Context,
+  tx: relationalStore.Transaction | undefined,
+  table: string,
+  values: relationalStore.ValuesBucket
+): Promise<void> {
+  let rowId: number = 0;
+  if (tx !== undefined) {
+    rowId = await tx.insert(table, values, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
+  } else {
+    const store: relationalStore.RdbStore = await Database.get(context);
+    rowId = await store.insert(table, values, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
+  }
+  if (rowId < 0) {
+    throw new Error(`写入失败: ${table}`);
+  }
+}
+
 /** 选课任务、抢课队列与运行日志的持久化。所有方法共用 `Database` 单例。 */
 export class SelectionRepository {
   static async findTask(context: common.Context): Promise<SelectionTask | null> {
@@ -80,8 +98,11 @@ export class SelectionRepository {
     return task;
   }
 
-  static async saveTask(context: common.Context, task: SelectionTask): Promise<void> {
-    const store: relationalStore.RdbStore = await Database.get(context);
+  static async saveTask(
+    context: common.Context,
+    task: SelectionTask,
+    tx?: relationalStore.Transaction
+  ): Promise<void> {
     const now: number = Date.now();
     const values: relationalStore.ValuesBucket = {
       'id': TASK_ID,
@@ -95,7 +116,7 @@ export class SelectionRepository {
       'created_at': task.createdAt > 0 ? task.createdAt : now,
       'updated_at': now
     };
-    await store.insert('selection_task', values, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
+    await insertOrReplace(context, tx, 'selection_task', values);
   }
 
   static async setTaskStatus(context: common.Context, status: string): Promise<void> {
@@ -211,8 +232,11 @@ export class SelectionRepository {
   }
 
   /** 备份恢复用：按原有顺序与状态整条写回。 */
-  static async importQueueItem(context: common.Context, item: SelectionQueueItem): Promise<void> {
-    const store: relationalStore.RdbStore = await Database.get(context);
+  static async importQueueItem(
+    context: common.Context,
+    item: SelectionQueueItem,
+    tx?: relationalStore.Transaction
+  ): Promise<void> {
     const values: relationalStore.ValuesBucket = {
       'task_id': TASK_ID,
       'kcrwdm': item.kcrwdm,
@@ -227,7 +251,7 @@ export class SelectionRepository {
       'attempts': item.attempts,
       'updated_at': Date.now()
     };
-    await store.insert('selection_queue', values, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
+    await insertOrReplace(context, tx, 'selection_queue', values);
   }
 
   static async resetQueue(context: common.Context): Promise<void> {
@@ -295,11 +319,31 @@ export class SelectionRepository {
   }
 
   /** 清空本地数据 / 恢复备份前调用。 */
-  static async clearAll(context: common.Context): Promise<void> {
-    const store: relationalStore.RdbStore = await Database.get(context);
-    await store.executeSql('DELETE FROM selection_logs');
-    await store.executeSql('DELETE FROM selection_queue');
-    await store.executeSql('DELETE FROM selection_task');
+  static async clearAll(
+    context: common.Context,
+    tx?: relationalStore.Transaction
+  ): Promise<void> {
+    const statements: string[] = [
+      'DELETE FROM selection_logs',
+      'DELETE FROM selection_queue',
+      'DELETE FROM selection_task'
+    ];
+    try {
+      if (tx !== undefined) {
+        for (const sql of statements) {
+          await tx.execute(sql);
+        }
+        return;
+      }
+      const store: relationalStore.RdbStore = await Database.get(context);
+      for (const sql of statements) {
+        await store.executeSql(sql);
+      }
+    } catch (error) {
+      const detail: string = error instanceof Error && error.message.length > 0
+        ? error.message : '未知错误';
+      throw new Error(`清空选课数据失败：${detail}`);
+    }
   }
 
   /** 进程被杀后恢复：把未完成的运行态标记为中断，避免误显示“进行中”。 */

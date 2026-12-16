@@ -18,6 +18,42 @@ interface ProbeResult {
   ok: boolean;
 }
 
+/** 可取消等待句柄：取消时立即唤醒当前休眠并清理定时器。 */
+export class SelectionWait {
+  private cancelled: boolean = false;
+  private wake: (() => void) | null = null;
+
+  isCancelled(): boolean {
+    return this.cancelled;
+  }
+
+  cancel(): void {
+    if (this.cancelled) {
+      return;
+    }
+    this.cancelled = true;
+    const wake: (() => void) | null = this.wake;
+    this.wake = null;
+    if (wake !== null) {
+      wake();
+    }
+  }
+
+  attach(listener: () => void): void {
+    if (this.cancelled) {
+      listener();
+      return;
+    }
+    this.wake = listener;
+  }
+
+  detach(listener: () => void): void {
+    if (this.wake === listener) {
+      this.wake = null;
+    }
+  }
+}
+
 function headerValue(response: http.HttpResponse, name: string): string {
   const headers: Record<string, Object> = response.header as Record<string, Object>;
   for (const key of Object.keys(headers)) {
@@ -154,34 +190,62 @@ export class SelectionClock {
     }
   }
 
-  static sleep(ms: number): Promise<void> {
+  static sleep(ms: number, wait?: SelectionWait): Promise<void> {
     const delay: number = ms < 0 ? 0 : ms;
+    if (wait !== undefined && wait.isCancelled()) {
+      return Promise.resolve();
+    }
     return new Promise<void>((resolve: () => void) => {
-      setTimeout(() => resolve(), delay);
+      let settled: boolean = false;
+      let timer: number = -1;
+      const finish: () => void = () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        if (wait !== undefined) {
+          wait.detach(finish);
+        }
+        resolve();
+      };
+      timer = setTimeout(finish, delay);
+      if (wait !== undefined) {
+        wait.attach(finish);
+      }
     });
   }
 
-  /**
-   * 等待到本机时间线的目标时刻。分段休眠 + 末段忙等，
-   * 避免一次性 `setTimeout(大间隔)` 的累积漂移与定时器精度损失。
-   */
-  static async sleepUntil(targetLocalMs: number): Promise<void> {
+  private static async waitUntilTarget(targetLocalMs: number, wait?: SelectionWait): Promise<boolean> {
     for (;;) {
+      if (wait !== undefined && wait.isCancelled()) {
+        return false;
+      }
       const remain: number = targetLocalMs - Date.now();
       if (remain <= 0) {
-        return;
+        return true;
       }
       if (remain > 1500) {
-        await SelectionClock.sleep(remain - 1000);
+        await SelectionClock.sleep(remain - 1000, wait);
       } else if (remain > 60) {
-        await SelectionClock.sleep(Math.min(remain - 45, 50));
+        await SelectionClock.sleep(Math.min(remain - 45, 50), wait);
       } else {
-        while (Date.now() < targetLocalMs) {
-          // 末段 60ms 内的忙等，保证发射时刻误差在个位数毫秒。
-        }
-        return;
+        // 末段也用精确定时器异步休眠；即使定时器提前唤醒，也会重新检查边界。
+        await SelectionClock.sleep(remain, wait);
       }
     }
+  }
+
+  /**
+   * 等待到本机时间线的目标时刻。分段异步休眠，避免阻塞事件循环与一次性长定时漂移；
+   * 返回 false 表示等待被取消。
+   */
+  static async sleepUntilCancelable(targetLocalMs: number, wait: SelectionWait): Promise<boolean> {
+    return SelectionClock.waitUntilTarget(targetLocalMs, wait);
+  }
+
+  static async sleepUntil(targetLocalMs: number): Promise<void> {
+    await SelectionClock.waitUntilTarget(targetLocalMs);
   }
 
   static formatOffset(): string {
