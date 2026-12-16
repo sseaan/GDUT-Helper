@@ -31,7 +31,7 @@ TZ=UTC node entry/src/test/offline/run.cjs
 - 只跑部分用例：在命令后追加名称片段，例如 `node entry/src/test/offline/run.cjs 同步 CalDAV` 或 `node entry/src/test/offline/run.cjs 事务`；多个片段按“任一名称包含即选中”过滤，双时区复跑时过滤语义不变。
 - 单个用例超时默认 5000ms，可用 `OFFLINE_TEST_TIMEOUT_MS` 调整；超时会记为失败并继续后续用例。
 - 时区默认 `Asia/Shanghai`，如已设置 `TZ` 则沿用；CI 按 `Asia/Shanghai`、`UTC` 双时区分别执行。
-- 套件文件：`regression.cjs`（一期回归）、`transactions.cjs`（事务与恢复）、`calendar.cjs`（系统日历）、`reminder.cjs`（代理提醒）、`classroom.cjs`（空教室）、`agenda.cjs`（统一日程）、`widget.cjs`（桌面组件快照）、`xlsx.cjs`（XLSX 解析与导入）、`fileio.cjs`（文件读写与导入导出）、`selection.cjs`（选课引擎与选课时钟）、`settings.cjs`（设置与开关）、`term-selection.cjs`（学期选择）、`dot.cjs`（墨水屏课表上传），均导出 `{ tests }`。入口必须加载全部必需套件，任一缺失或缺少 `tests` 会直接报错，不会跳过。`performance.cjs` 不在此列表，不是强制回归套件。
+- 套件文件：`regression.cjs`（一期回归）、`transactions.cjs`（事务与恢复）、`calendar.cjs`（系统日历）、`reminder.cjs`（代理提醒）、`classroom.cjs`（空教室）、`agenda.cjs`（统一日程）、`widget.cjs`（桌面组件快照）、`xlsx.cjs`（XLSX 解析与导入）、`fileio.cjs`（文件读写与导入导出）、`selection.cjs`（选课引擎与选课时钟）、`settings.cjs`（设置与开关）、`term-selection.cjs`（学期选择）、`dot.cjs`（外部推送课表上传），均导出 `{ tests }`。入口必须加载全部必需套件，任一缺失或缺少 `tests` 会直接报错，不会跳过。`performance.cjs` 不在此列表，不是强制回归套件。
 
 ### 独立主机微基准
 
@@ -64,11 +64,11 @@ TZ=UTC node entry/src/test/offline/performance.cjs
 14. **选课引擎与选课时钟**（`selection.cjs`）：末段异步等待不早发、提前唤醒复查边界与可取消清理；长等待分段调度且不轮询；按服务器时间与提前量边界发射；末段/收尾等待可停止，取消与异常路径释放亮屏和后台延时且迟到回调不覆盖终态。
 15. **设置与开关**（`settings.cjs`）：自动同步按 7 天周期注册与持久化、冷启动读回，启动/停止/持久化/读取失败时回滚并保持开关与任务一致；提醒授权拒绝不写入启用，关闭先撤销追踪提醒，取消失败或持久化失败保留映射/回滚开关并保持 AppStorage 与 Preferences 一致；同步页文案与失败恢复；系统握姿/操作手订阅（有效单手握持优先、操作手兜底、最近操作手仅初始化、未知/不支持回退右侧、关闭重开与订阅/注销异常及销毁清理）。
 16. **学期选择**（`term-selection.cjs`）：保持相邻学期顺序并补入本地有效学期；合法旧选择保留并与本地学期匹配；失效选择回退到当前学期或日期学期；空数据与日期参数；过滤非法当前学期与本地学期。
-17. **墨水屏课表上传**（`dot.cjs`）：HTTPS 地址与令牌校验、令牌仅存 Asset Store 且与地址绑定、禁用/清空设置；事务快照读取当前学期课程（含手动）与 EXAM 考试，按周应用取消/调课/补课且仅传课程与考试字段；确定性 JSON、显式空数组、2 MiB 限制；PUT 路径/头部/禁重定向/响应校验；同内容跳过、失败重试、自动并发合并与手动强制上传。
+17. **外部推送课表上传**（`dot.cjs`）：本地 HTTP（本机/私有网段，含 `10.144.144.x`）与 HTTPS 地址规则（公网强制 HTTPS）及令牌校验、令牌仅存 Asset Store 且与地址绑定、禁用/清空设置；事务快照读取当前学期课程（含手动）与 EXAM 考试，按周应用取消/调课/补课且仅传课程与考试字段；确定性 JSON、显式空数组、2 MiB 限制；PUT 路径/头部/禁重定向/响应校验；同内容跳过、失败重试、自动并发合并与手动强制上传。
 18. **课程内容按周隔离**（`regression.cjs`）：利用现有 `content` 字段按实际周次存储，空周/缺周不借用其它周；全量同步逐周匹配并抓取第 1 周及实际有课周，重复同步保留已获取其它周且不重复请求，单周 `zc` 不一致时不串用；按周同步与编辑只改所选周，补课生成手动课程继承该周纯文本内容，旧版无周次值不再展示且保存不丢失；手动与 XLSX 课程保持原样。
 
 ## 当前结果与未覆盖项
 
 当前源码通过/失败数量请以最新执行 `node entry/src/test/offline/run.cjs` 的输出为准。
 
-主机侧纯计算微基准由独立 `performance.cjs` 覆盖（不等同设备帧耗时、启动耗时或内存/耗电）；未覆盖：包体与真实 ArkUI 渲染与真机帧率、真实 CalDAV 服务器/HTTP 客户端、真实 RDB 文件与迁移（事务套件仅用 `node:sqlite` 内存库验证 SQL/事务行为）、真实系统日历/提醒/文件选择器/任务池平台能力、真实 ZIP 解压与设备文件系统、Go 墨水屏服务。CI 的离线测试步骤使用 Node.js **22.13** 在 `Asia/Shanghai` 与 `UTC` 两个时区复跑 `run.cjs`；通过/失败条数以实际执行输出为准，本文不硬编码条数。
+主机侧纯计算微基准由独立 `performance.cjs` 覆盖（不等同设备帧耗时、启动耗时或内存/耗电）；未覆盖：包体与真实 ArkUI 渲染与真机帧率、真实 CalDAV 服务器/HTTP 客户端、真实 RDB 文件与迁移（事务套件仅用 `node:sqlite` 内存库验证 SQL/事务行为）、真实系统日历/提醒/文件选择器/任务池平台能力、真实 ZIP 解压与设备文件系统、Go 外部推送服务。CI 的离线测试步骤使用 Node.js **22.13** 在 `Asia/Shanghai` 与 `UTC` 两个时区复跑 `run.cjs`；通过/失败条数以实际执行输出为准，本文不硬编码条数。
