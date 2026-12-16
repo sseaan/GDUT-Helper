@@ -14,6 +14,7 @@ import {
 } from '../../services/jwcwx/JwcwxModels';
 import { JwcwxClient } from '../../services/jwcwx/JwcwxClient';
 import { JwcwxCache } from '../../services/jwcwx/JwcwxCache';
+import { ClassroomOccupancyIndex } from '../../services/jwcwx/ClassroomOccupancyIndex';
 import { DEFAULT_PERIOD_TIMES } from '../../domain/model/Periods';
 
 interface DayOption {
@@ -45,10 +46,22 @@ export struct EmptyClassroomPage {
   @Consume('brandColor') brandColor: string = '#0A59F7';
   onOpenSync: () => void = () => {};
   private client: JwcwxClient | null = null;
+  private requestSeq: number = 0;
+  private roomsBuildingCode: string = '';
+  private occupancyDataKey: string = '';
+  private roomIndex: ClassroomOccupancyIndex | null = null;
+  private roomIndexSource: ClassroomOccupancy[] | null = null;
+  private roomIndexKey: string = '';
+  private occupancyRevision: number = 0;
+  private visibleRoomsCache: ClassroomRoom[] | null = null;
+  private visibleRoomsSource: ClassroomRoom[] | null = null;
+  private visibleRoomsIndex: ClassroomOccupancyIndex | null = null;
+  private visibleRoomsFilter: string = '';
   @State buildings: ClassroomBuilding[] = [];
   @State campuses: CampusOption[] = [];
   @State rooms: ClassroomRoom[] = [];
   @State occupancies: ClassroomOccupancy[] = [];
+  @State occupancyReady: boolean = false;
   @State days: DayOption[] = [];
   @State selectedCampusCode: string = '';
   @State selectedBuildingCode: string = '';
@@ -215,63 +228,197 @@ export struct EmptyClassroomPage {
     }
   }
 
-  private async loadRoomsAndOccupancy(): Promise<void> {
-    if (this.client === null || this.selectedBuildingCode.length === 0) {
-      return;
+  private occupancyCacheKey(buildingCode: string, date: string): string {
+    return `${buildingCode}|${date}`;
+  }
+
+  private isListRequestActive(requestId: number, buildingCode: string, date: string): boolean {
+    return requestId === this.requestSeq &&
+      this.selectedBuildingCode === buildingCode &&
+      this.selectedDate === date;
+  }
+
+  private isRoomRequestActive(requestId: number, buildingCode: string): boolean {
+    return requestId === this.requestSeq && this.selectedBuildingCode === buildingCode;
+  }
+
+  private prepareOccupancyKey(buildingCode: string, date: string): string {
+    const key: string = this.occupancyCacheKey(buildingCode, date);
+    if (this.roomsBuildingCode !== buildingCode) {
+      this.rooms = [];
+      this.roomsBuildingCode = '';
     }
-    this.loading = true;
-    this.error = '';
-    try {
-      const loadedRooms: ClassroomRoom[] = await this.client.fetchRooms(this.selectedBuildingCode);
-      if (loadedRooms.length === 0) {
-        throw new JwcwxError('该教学楼暂未返回教室数据，请切换楼栋重试', JwcwxErrorKind.PROTOCOL);
+    if (this.occupancyDataKey !== key) {
+      this.clearOccupancyData();
+    }
+    return key;
+  }
+
+  private invalidateRoomIndex(): void {
+    this.roomIndex = null;
+    this.roomIndexSource = null;
+    this.roomIndexKey = '';
+    this.visibleRoomsCache = null;
+    this.visibleRoomsSource = null;
+    this.visibleRoomsIndex = null;
+  }
+
+  private rebuildRoomIndex(items: ClassroomOccupancy[], key: string): ClassroomOccupancyIndex {
+    const index: ClassroomOccupancyIndex = ClassroomOccupancyIndex.build(items);
+    this.roomIndex = index;
+    this.roomIndexSource = items;
+    this.roomIndexKey = key;
+    this.visibleRoomsCache = null;
+    this.visibleRoomsSource = null;
+    this.visibleRoomsIndex = null;
+    this.occupancyRevision++;
+    return index;
+  }
+
+  private ensureRoomIndex(): ClassroomOccupancyIndex {
+    const current: ClassroomOccupancyIndex | null = this.roomIndex;
+    if (current !== null && this.roomIndexSource === this.occupancies &&
+      this.roomIndexKey === this.occupancyDataKey) {
+      return current;
+    }
+    if (this.occupancies.length === 0 && !this.occupancyReady &&
+      this.occupancyDataKey.length === 0) {
+      const empty: ClassroomOccupancyIndex = ClassroomOccupancyIndex.empty();
+      this.roomIndex = empty;
+      this.roomIndexSource = this.occupancies;
+      this.roomIndexKey = '';
+      return empty;
+    }
+    return this.rebuildRoomIndex(this.occupancies, this.occupancyDataKey);
+  }
+
+  private clearOccupancyData(): void {
+    const hadData: boolean = this.occupancies.length > 0 || this.occupancyReady ||
+      this.occupancyDataKey.length > 0;
+    if (hadData) {
+      if (this.occupancies.length > 0) {
+        this.occupancies = [];
       }
-      this.rooms = loadedRooms;
-      this.occupancies = await this.client.fetchOccupancy(this.selectedBuildingCode, this.selectedDate);
-      this.offline = false;
-      await JwcwxCache.saveRooms(this.context(), this.selectedBuildingCode, this.rooms);
-      await JwcwxCache.saveOccupancy(this.context(), this.selectedBuildingCode, this.selectedDate,
-        this.occupancies);
-    } catch (error) {
-      const cachedRooms: ClassroomRoom[] = await JwcwxCache.loadRooms(this.context(), this.selectedBuildingCode);
-      const cachedOccupancy: ClassroomOccupancy[] = await JwcwxCache.loadOccupancy(this.context(),
-        this.selectedBuildingCode, this.selectedDate);
-      if (cachedRooms.length > 0) {
-        this.rooms = cachedRooms;
-        this.occupancies = cachedOccupancy;
-        this.offline = true;
-        this.error = '无法连接教室查询系统，当前显示本地缓存';
-      } else {
-        this.handleError(error);
-      }
-    } finally {
-      this.loading = false;
+      this.occupancyRevision++;
+    }
+    this.occupancyReady = false;
+    this.occupancyDataKey = '';
+    this.invalidateRoomIndex();
+  }
+
+  private applyOccupancyData(buildingCode: string, date: string,
+    items: ClassroomOccupancy[]): void {
+    const key: string = this.occupancyCacheKey(buildingCode, date);
+    const unchanged: boolean = this.occupancies === items &&
+      this.occupancyDataKey === key && this.occupancyReady;
+    this.occupancies = items;
+    this.occupancyReady = true;
+    this.occupancyDataKey = key;
+    if (!unchanged) {
+      this.rebuildRoomIndex(items, key);
+    } else {
+      this.ensureRoomIndex();
     }
   }
 
-  private async loadOccupancy(): Promise<void> {
-    if (this.client === null || this.selectedBuildingCode.length === 0) {
+  private async loadRoomsAndOccupancy(): Promise<void> {
+    await this.loadOccupancy(true);
+  }
+
+  private async loadOccupancy(forceRooms: boolean = false): Promise<void> {
+    const buildingCode: string = this.selectedBuildingCode;
+    const date: string = this.selectedDate;
+    if (this.client === null || buildingCode.length === 0) {
       return;
     }
+    const client: JwcwxClient = this.client;
+    const requestId: number = ++this.requestSeq;
+    const previousKey: string = this.occupancyDataKey;
+    const hadRooms: boolean = this.roomsBuildingCode === buildingCode && this.rooms.length > 0;
+    const key: string = this.prepareOccupancyKey(buildingCode, date);
+    const sameKey: boolean = previousKey === key;
+    const needRooms: boolean = forceRooms || !hadRooms;
+    this.roomLoading = false;
+    this.roomWeek = [];
     this.loading = true;
     this.error = '';
+    this.offline = false;
+    let loadedRooms: ClassroomRoom[] | null = null;
     try {
-      this.occupancies = await this.client.fetchOccupancy(this.selectedBuildingCode, this.selectedDate);
+      if (needRooms) {
+        loadedRooms = await client.fetchRooms(buildingCode);
+        if (!this.isListRequestActive(requestId, buildingCode, date)) {
+          return;
+        }
+        if (loadedRooms.length === 0) {
+          throw new JwcwxError('该教学楼暂未返回教室数据，请切换楼栋重试', JwcwxErrorKind.PROTOCOL);
+        }
+      }
+      const loadedOccupancy: ClassroomOccupancy[] = await client.fetchOccupancy(buildingCode, date);
+      if (!this.isListRequestActive(requestId, buildingCode, date)) {
+        return;
+      }
+      if (loadedRooms !== null) {
+        this.rooms = loadedRooms;
+        this.roomsBuildingCode = buildingCode;
+      }
+      this.applyOccupancyData(buildingCode, date, loadedOccupancy);
       this.offline = false;
-      await JwcwxCache.saveOccupancy(this.context(), this.selectedBuildingCode, this.selectedDate,
-        this.occupancies);
+      this.needLogin = false;
+      if (loadedRooms !== null) {
+        const roomsToSave: ClassroomRoom[] = loadedRooms;
+        await JwcwxCache.saveRooms(this.context(), buildingCode, roomsToSave);
+        if (!this.isListRequestActive(requestId, buildingCode, date)) {
+          return;
+        }
+      }
+      await JwcwxCache.saveOccupancy(this.context(), buildingCode, date, loadedOccupancy);
     } catch (error) {
-      const cachedOccupancy: ClassroomOccupancy[] = await JwcwxCache.loadOccupancy(this.context(),
-        this.selectedBuildingCode, this.selectedDate);
-      if (cachedOccupancy.length > 0) {
-        this.occupancies = cachedOccupancy;
+      if (!this.isListRequestActive(requestId, buildingCode, date)) {
+        return;
+      }
+      if (loadedRooms !== null && loadedRooms.length > 0) {
+        this.rooms = loadedRooms;
+        this.roomsBuildingCode = buildingCode;
+      } else if (needRooms) {
+        const fallbackRooms: ClassroomRoom[] =
+          await JwcwxCache.loadRooms(this.context(), buildingCode);
+        if (!this.isListRequestActive(requestId, buildingCode, date)) {
+          return;
+        }
+        if (fallbackRooms.length > 0) {
+          this.rooms = fallbackRooms;
+          this.roomsBuildingCode = buildingCode;
+        }
+      }
+      const cachedOccupancy: ClassroomOccupancy[] | null =
+        await JwcwxCache.loadOccupancyIfPresent(this.context(), buildingCode, date);
+      if (!this.isListRequestActive(requestId, buildingCode, date)) {
+        return;
+      }
+      const hasRooms: boolean = this.roomsBuildingCode === buildingCode && this.rooms.length > 0;
+      if (cachedOccupancy !== null && hasRooms) {
+        this.applyOccupancyData(buildingCode, date, cachedOccupancy);
         this.offline = true;
         this.error = '无法连接教室查询系统，当前显示本地缓存';
+        return;
+      }
+      if (!sameKey || !hasRooms) {
+        this.clearOccupancyData();
+      }
+      if (needRooms && hasRooms) {
+        if (!sameKey || !this.occupancyReady) {
+          this.clearOccupancyData();
+        }
+        this.offline = true;
+        this.error = '无法连接教室查询系统，缺少该日占用缓存';
       } else {
         this.handleError(error);
       }
     } finally {
-      this.loading = false;
+      if (this.isListRequestActive(requestId, buildingCode, date)) {
+        this.loading = false;
+      }
     }
   }
 
@@ -317,20 +464,15 @@ export struct EmptyClassroomPage {
   }
 
   private isOccupied(room: ClassroomRoom, period: number): boolean {
-    return this.occupancies.some((item: ClassroomOccupancy) =>
-      item.roomCode === room.code && item.periods.includes(period));
+    return this.ensureRoomIndex().isOccupied(room.code, period);
   }
 
   private occupancyAt(room: ClassroomRoom, period: number): ClassroomOccupancy | null {
-    return this.occupancies.find((item: ClassroomOccupancy) =>
-      item.roomCode === room.code && item.periods.includes(period)) ?? null;
+    return this.ensureRoomIndex().occupancyAt(room.code, period);
   }
 
   private occupancyColor(item: ClassroomOccupancy | null): string {
-    if (item === null) {
-      return '#E4E7EC';
-    }
-    return item.type === OccupancyType.COURSE ? '#BBD8FF' : '#FFC1C1';
+    return ClassroomOccupancyIndex.colorOf(item);
   }
 
   private occupancyTag(item: ClassroomOccupancy): string {
@@ -350,85 +492,81 @@ export struct EmptyClassroomPage {
   }
 
   private roomOccupancyTitle(item: ClassroomOccupancy): string {
-    if (item.courseName.length > 0) {
-      return item.courseName;
-    }
-    if (item.note.length > 0) {
-      return item.note;
-    }
-    return this.typeLabel(item.type);
+    return ClassroomOccupancyIndex.titleOf(item);
   }
 
   private freePeriods(room: ClassroomRoom): number[] {
-    return PERIODS.filter((period: number) => !this.isOccupied(room, period));
+    return this.ensureRoomIndex().freePeriods(room.code);
+  }
+
+  private freePeriodCount(room: ClassroomRoom): number {
+    return this.ensureRoomIndex().freePeriodCount(room.code);
+  }
+
+  private freePeriodText(room: ClassroomRoom): string {
+    return this.ensureRoomIndex().freePeriodText(room.code);
+  }
+
+  private periodColor(room: ClassroomRoom, period: number): string {
+    return this.ensureRoomIndex().colorAt(room.code, period);
+  }
+
+  private roomRenderKey(room: ClassroomRoom): string {
+    return `${room.code}#${this.occupancyRevision}`;
   }
 
   private matchesFilter(room: ClassroomRoom): boolean {
+    const index: ClassroomOccupancyIndex = this.ensureRoomIndex();
     if (this.selectedFilter === 'all') {
       return true;
     }
-    const free: number[] = this.freePeriods(room);
     if (this.selectedFilter === 'free') {
-      return free.length === PERIODS.length;
+      return index.isAllFree(room.code);
     }
-    return this.filterPeriods().every((period: number) => free.includes(period));
+    return this.filterPeriods().every((period: number) => index.isFree(room.code, period));
   }
 
   private visibleRooms(): ClassroomRoom[] {
-    return this.rooms.filter((room: ClassroomRoom) => this.matchesFilter(room));
+    const index: ClassroomOccupancyIndex = this.ensureRoomIndex();
+    const cached: ClassroomRoom[] | null = this.visibleRoomsCache;
+    if (cached !== null && this.visibleRoomsSource === this.rooms &&
+      this.visibleRoomsIndex === index && this.visibleRoomsFilter === this.selectedFilter) {
+      return cached;
+    }
+    const result: ClassroomRoom[] = this.rooms.filter((room: ClassroomRoom) =>
+      this.matchesFilter(room));
+    this.visibleRoomsCache = result;
+    this.visibleRoomsSource = this.rooms;
+    this.visibleRoomsIndex = index;
+    this.visibleRoomsFilter = this.selectedFilter;
+    return result;
   }
 
   private periodText(periods: number[]): string {
-    if (periods.length === 0) {
-      return '无';
-    }
-    const result: string[] = [];
-    let start: number = periods[0];
-    let previous: number = periods[0];
-    for (let i = 1; i <= periods.length; i++) {
-      const current: number = i < periods.length ? periods[i] : -1;
-      if (current !== previous + 1) {
-        result.push(start === previous ? `${start}` : `${start}-${previous}`);
-        start = current;
-      }
-      previous = current === -1 ? previous : current;
-    }
-    return result.join('、');
+    return ClassroomOccupancyIndex.formatPeriods(periods);
   }
 
   private occupiedText(room: ClassroomRoom): string {
-    const items: ClassroomOccupancy[] = this.occupancies.filter((item: ClassroomOccupancy) =>
-      item.roomCode === room.code);
-    if (items.length === 0) {
-      return '全天空闲';
-    }
-    return items.slice(0, 2).map((item: ClassroomOccupancy) => {
-      if (item.courseName.length > 0) {
-        return item.courseName;
-      }
-      return item.note.length > 0 ? item.note : this.typeLabel(item.type);
-    }).join(' · ');
+    return this.ensureRoomIndex().summary(room.code);
   }
 
   private typeLabel(type: OccupancyType): string {
-    if (type === OccupancyType.COURSE) {
-      return '上课';
-    }
-    if (type === OccupancyType.BORROWED) {
-      return '借用';
-    }
-    if (type === OccupancyType.LOCKED) {
-      return '锁定';
-    }
-    if (type === OccupancyType.EXAM) {
-      return '考试';
-    }
-    return '占用';
+    return ClassroomOccupancyIndex.typeLabel(type);
   }
 
   private selectedDateLabel(): string {
     const day: DayOption | undefined = this.days.find((item: DayOption) => item.iso === this.selectedDate);
     return day === undefined ? this.selectedDate : `周${day.weekday} ${day.label}`;
+  }
+
+  private summaryText(): string {
+    if (this.occupancyReady) {
+      return `${this.selectedDateLabel()} · ${this.visibleRooms().length} 间可选`;
+    }
+    if (this.loading) {
+      return `${this.selectedDateLabel()} · 查询中…`;
+    }
+    return `${this.selectedDateLabel()} · 占用数据不可用`;
   }
 
   private filterLabel(value: string): string {
@@ -454,33 +592,63 @@ export struct EmptyClassroomPage {
   }
 
   private async openRoom(room: ClassroomRoom): Promise<void> {
+    const buildingCode: string = this.selectedBuildingCode;
+    const requestId: number = ++this.requestSeq;
+    this.loading = false;
+    this.roomLoading = false;
     this.selectedRoom = room;
     this.sheetMode = 'room';
     this.showPicker = true;
     this.roomWeek = [];
-    if (this.client === null || this.selectedBuildingCode.length === 0) {
+    if (this.client === null || buildingCode.length === 0) {
       return;
     }
+    const client: JwcwxClient = this.client;
+    const days: DayOption[] = this.days.slice();
     this.roomLoading = true;
     try {
       const result: RoomDaySchedule[] = [];
-      for (const day of this.days) {
-        const all: ClassroomOccupancy[] =
-          await this.client.fetchOccupancy(this.selectedBuildingCode, day.iso);
-        await JwcwxCache.saveOccupancy(this.context(), this.selectedBuildingCode, day.iso, all);
+      for (const day of days) {
+        if (!this.isRoomRequestActive(requestId, buildingCode)) {
+          return;
+        }
+        let items: ClassroomOccupancy[];
+        if (this.occupancyReady &&
+          this.occupancyDataKey === this.occupancyCacheKey(buildingCode, day.iso)) {
+          items = this.ensureRoomIndex().itemsForRoom(room.code).filter((item: ClassroomOccupancy) =>
+            item.periods.length > 0);
+        } else {
+          const all: ClassroomOccupancy[] = await client.fetchOccupancy(buildingCode, day.iso);
+          if (!this.isRoomRequestActive(requestId, buildingCode)) {
+            return;
+          }
+          await JwcwxCache.saveOccupancy(this.context(), buildingCode, day.iso, all);
+          if (!this.isRoomRequestActive(requestId, buildingCode)) {
+            return;
+          }
+          items = all.filter((item: ClassroomOccupancy) =>
+            item.roomCode === room.code && item.periods.length > 0);
+        }
         result.push({
           iso: day.iso,
           weekday: day.weekday,
           label: day.label,
-          items: all.filter((item: ClassroomOccupancy) =>
-            item.roomCode === room.code && item.periods.length > 0)
+          items: items
         });
+      }
+      if (!this.isRoomRequestActive(requestId, buildingCode)) {
+        return;
       }
       this.roomWeek = result;
     } catch (error) {
+      if (!this.isRoomRequestActive(requestId, buildingCode)) {
+        return;
+      }
       this.error = error instanceof Error ? error.message : '读取教室周课表失败';
     } finally {
-      this.roomLoading = false;
+      if (this.isRoomRequestActive(requestId, buildingCode)) {
+        this.roomLoading = false;
+      }
     }
   }
 
@@ -732,7 +900,7 @@ export struct EmptyClassroomPage {
           .layoutWeight(1)
           .height(8)
           .borderRadius(4)
-          .backgroundColor(this.occupancyColor(this.occupancyAt(room, period)))
+          .backgroundColor(this.periodColor(room, period))
       }, (period: number) => `bar-${room.code}-${period}`)
     }
     .width('100%')
@@ -760,7 +928,7 @@ export struct EmptyClassroomPage {
           Text(room.capacity > 0 ? `${room.capacity} 座` : '容量未知')
             .fontSize(AppTheme.FONT_TINY)
             .fontColor(AppTheme.TEXT_SECONDARY)
-          Text(`${this.freePeriods(room).length}/12 空闲`)
+          Text(`${this.freePeriodCount(room)}/12 空闲`)
             .fontSize(AppTheme.FONT_TINY)
             .fontColor('#2F6B4F')
             .padding({ left: 8, right: 8, top: 2, bottom: 2 })
@@ -774,7 +942,7 @@ export struct EmptyClassroomPage {
       this.periodBars(room)
 
       Row() {
-        Text(`空闲 ${this.periodText(this.freePeriods(room))} 节`)
+        Text(`空闲 ${this.freePeriodText(room)} 节`)
           .fontSize(AppTheme.FONT_TINY)
           .fontColor(AppTheme.TEXT_SECONDARY)
         Blank()
@@ -817,7 +985,10 @@ export struct EmptyClassroomPage {
       this.selectedCampusCode = building.campusCode;
       this.selectedBuildingCode = building.code;
       this.rooms = [];
-      this.occupancies = [];
+      this.roomsBuildingCode = '';
+      this.clearOccupancyData();
+      this.roomWeek = [];
+      this.roomLoading = false;
       await this.loadRoomsAndOccupancy();
     })
   }
@@ -1068,7 +1239,7 @@ export struct EmptyClassroomPage {
             .borderRadius(20)
           } else {
             Row({ space: 8 }) {
-              Text(`${this.selectedDateLabel()} · ${this.visibleRooms().length} 间可选`)
+              Text(this.summaryText())
                 .fontSize(AppTheme.FONT_CAPTION)
                 .fontColor(AppTheme.TEXT_SECONDARY)
               Blank()
@@ -1090,43 +1261,55 @@ export struct EmptyClassroomPage {
             }
             .width('100%')
 
-            if (!this.loading && this.visibleRooms().length === 0 && this.rooms.length > 0) {
-              Text('当前筛选没有符合条件的教室')
-                .fontSize(AppTheme.FONT_CAPTION)
-                .fontColor(AppTheme.TEXT_SECONDARY)
-                .width('100%')
-                .padding(20)
-                .backgroundColor(AppTheme.CARD_BG)
-                .borderRadius(18)
-            }
+            if (!this.occupancyReady) {
+              if (!this.loading) {
+                Text('该日占用数据暂不可用，请检查网络后重试')
+                  .fontSize(AppTheme.FONT_CAPTION)
+                  .fontColor(AppTheme.TEXT_SECONDARY)
+                  .width('100%')
+                  .padding(20)
+                  .backgroundColor(AppTheme.CARD_BG)
+                  .borderRadius(18)
+              }
+            } else {
+              if (!this.loading && this.visibleRooms().length === 0 && this.rooms.length > 0) {
+                Text('当前筛选没有符合条件的教室')
+                  .fontSize(AppTheme.FONT_CAPTION)
+                  .fontColor(AppTheme.TEXT_SECONDARY)
+                  .width('100%')
+                  .padding(20)
+                  .backgroundColor(AppTheme.CARD_BG)
+                  .borderRadius(18)
+              }
 
-            ForEach(this.visibleRooms(), (room: ClassroomRoom) => {
-              this.roomCard(room)
-            }, (room: ClassroomRoom) => room.code)
+              ForEach(this.visibleRooms(), (room: ClassroomRoom) => {
+                this.roomCard(room)
+              }, (room: ClassroomRoom) => this.roomRenderKey(room))
 
-            Row({ space: 12 }) {
-              Row({ space: 5 }) {
-                Column().width(10).height(10).borderRadius(5).backgroundColor('#E4E7EC')
-                Text('空闲')
-                  .fontSize(AppTheme.FONT_TINY)
-                  .fontColor(AppTheme.TEXT_TERTIARY)
+              Row({ space: 12 }) {
+                Row({ space: 5 }) {
+                  Column().width(10).height(10).borderRadius(5).backgroundColor('#E4E7EC')
+                  Text('空闲')
+                    .fontSize(AppTheme.FONT_TINY)
+                    .fontColor(AppTheme.TEXT_TERTIARY)
+                }
+                Row({ space: 5 }) {
+                  Column().width(10).height(10).borderRadius(5).backgroundColor('#BBD8FF')
+                  Text('课程')
+                    .fontSize(AppTheme.FONT_TINY)
+                    .fontColor(AppTheme.TEXT_TERTIARY)
+                }
+                Row({ space: 5 }) {
+                  Column().width(10).height(10).borderRadius(5).backgroundColor('#FFC1C1')
+                  Text('个人占用')
+                    .fontSize(AppTheme.FONT_TINY)
+                    .fontColor(AppTheme.TEXT_TERTIARY)
+                }
+                Blank()
               }
-              Row({ space: 5 }) {
-                Column().width(10).height(10).borderRadius(5).backgroundColor('#BBD8FF')
-                Text('课程')
-                  .fontSize(AppTheme.FONT_TINY)
-                  .fontColor(AppTheme.TEXT_TERTIARY)
-              }
-              Row({ space: 5 }) {
-                Column().width(10).height(10).borderRadius(5).backgroundColor('#FFC1C1')
-                Text('个人占用')
-                  .fontSize(AppTheme.FONT_TINY)
-                  .fontColor(AppTheme.TEXT_TERTIARY)
-              }
-              Blank()
+              .width('100%')
+              .padding({ top: 4 })
             }
-            .width('100%')
-            .padding({ top: 4 })
           }
         }
         .width('100%')
@@ -1145,6 +1328,7 @@ export struct EmptyClassroomPage {
     }
     .titleBar(immersiveTitleBar($r('app.string.classroom_title')))
     .titleMode(HdsNavDestinationTitleMode.MINI)
+    .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
     .bindSheet(this.showPicker, this.modalSheet(), {
       height: this.sheetMode === 'room' ? 480 : 640,

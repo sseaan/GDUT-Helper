@@ -23,7 +23,9 @@ async function readEntry<T>(context: common.Context, key: string): Promise<Cache
   }
 }
 
-async function writeEntry<T>(context: common.Context, key: string, data: T): Promise<void> {
+let writeChain: Promise<void> = Promise.resolve();
+
+async function writeEntryData<T>(context: common.Context, key: string, data: T): Promise<void> {
   try {
     const store = await preferences.getPreferences(context, STORE_NAME);
     const entry: CacheEntry<T> = { updatedAt: Date.now(), data: data };
@@ -32,6 +34,11 @@ async function writeEntry<T>(context: common.Context, key: string, data: T): Pro
   } catch (error) {
     // Cache is best effort.
   }
+}
+
+async function writeEntry<T>(context: common.Context, key: string, data: T): Promise<void> {
+  writeChain = writeChain.then(() => writeEntryData<T>(context, key, data));
+  await writeChain;
 }
 
 export class JwcwxCache {
@@ -74,5 +81,12 @@ export class JwcwxCache {
     const entry: CacheEntry<ClassroomOccupancy[]> | null =
       await readEntry<ClassroomOccupancy[]>(context, `occupancy:${buildingCode}:${date}`);
     return entry === null ? [] : entry.data;
+  }
+
+  static async loadOccupancyIfPresent(context: common.Context, buildingCode: string,
+    date: string): Promise<ClassroomOccupancy[] | null> {
+    const entry: CacheEntry<ClassroomOccupancy[]> | null =
+      await readEntry<ClassroomOccupancy[]>(context, `occupancy:${buildingCode}:${date}`);
+    return entry === null ? null : entry.data;
   }
 }
