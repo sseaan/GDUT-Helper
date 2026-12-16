@@ -770,9 +770,9 @@ export struct ProfilePage {
           })
           Divider().color(AppTheme.DIVIDER).opacity(0.5).margin({ left: 16, right: 16 })
           SettingsRow({
-            icon: $r('sys.symbol.arrow_clockwise'),
-            label: '墨水屏推送',
-            detail: '自建 HTTPS 服务 · 默认关闭',
+            icon: $r('sys.symbol.paperplane'),
+            label: '外部推送',
+            detail: '自建服务 · 默认关闭',
             onTap: () => this.onOpenDotSync()
           })
           Divider().color(AppTheme.DIVIDER).opacity(0.5).margin({ left: 16, right: 16 })

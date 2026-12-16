@@ -26,7 +26,7 @@ import (
 
 var version = "dev"
 
-const usage = `dotd - GDUT Helper 墨水屏推送服务
+const usage = `dotd - GDUT Helper 外部推送服务
 
 用法:
   dotd [全局参数] <命令> [命令参数]

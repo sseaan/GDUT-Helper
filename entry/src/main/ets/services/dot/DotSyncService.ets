@@ -268,7 +268,7 @@ async function saveSettingsLocked(
           replaceCredential = { baseUrl: normalized, token: token };
         }
       } else if (enabled) {
-        throw new Error('服务地址必须是不含账号、查询参数或片段的 HTTPS 地址');
+        throw new Error('服务地址必须是 HTTPS 地址，或仅限本机/局域网私有地址的 HTTP 地址，且不能包含账号、查询参数或片段');
       } else {
         removeOldCredential = existing !== null;
       }
@@ -287,7 +287,7 @@ async function saveSettingsLocked(
 
   if (enabled) {
     if (normalized.length === 0) {
-      throw new Error('服务地址必须是不含账号、查询参数或片段的 HTTPS 地址');
+      throw new Error('服务地址必须是 HTTPS 地址，或仅限本机/局域网私有地址的 HTTP 地址，且不能包含账号、查询参数或片段');
     }
     if (nextToken.length === 0 && replaceCredential === null) {
       if (existing !== null && existing.baseUrl !== normalized) {
@@ -399,7 +399,7 @@ async function uploadWithConfigLocked(
   try {
     const normalized: string = normalizeDotBaseUrl(config.baseUrl);
     if (normalized.length === 0) {
-      throw new Error('服务地址必须是不含账号、查询参数或片段的 HTTPS 地址');
+      throw new Error('服务地址必须是 HTTPS 地址，或仅限本机/局域网私有地址的 HTTP 地址，且不能包含账号、查询参数或片段');
     }
     const token: string = await boundToken(normalized);
     if (token.length === 0) {
@@ -439,8 +439,9 @@ async function uploadWithConfigLocked(
 
 /**
  * Uploads the current semester's local timetable and exam events to a
- * user-configured HTTPS endpoint. The token and its bound base URL live in one
- * Asset Store secret, so changing the address never reuses an old token.
+ * user-configured HTTPS endpoint (or local/private HTTP endpoint). The token
+ * and its bound base URL live in one Asset Store secret, so changing the
+ * address never reuses an old token.
  */
 export class DotSyncService {
   private static queueTail: Promise<void> = Promise.resolve();
@@ -494,7 +495,7 @@ export class DotSyncService {
     try {
       const config: DotStoredConfig = await readStoredConfig(context);
       if (!config.enabled) {
-        throw new Error('请先开启墨水屏推送');
+        throw new Error('请先开启外部推送');
       }
       await uploadWithConfigLocked(context, config, true);
     } finally {

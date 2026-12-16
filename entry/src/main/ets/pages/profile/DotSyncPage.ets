@@ -5,9 +5,10 @@ import { immersiveTitleBar } from '../../common/TitleBarOptions';
 import { DotSyncService, DotSyncSettings } from '../../services/dot/DotSyncService';
 
 /**
- * 墨水屏推送设置。
+ * 外部推送设置。
  *
- * 只把当前学期的本地课表/考试（含调停课）上传到用户自建的 HTTPS 服务，
+ * 只把当前学期的本地课表/考试（含调停课）上传到用户自建服务（公网必须 HTTPS；
+ * 本机或局域网私有地址可使用 HTTP，界面会提示明文风险），
  * 不新增教务登录；令牌只保存在系统安全存储，页面不回显已保存的令牌。
  */
 @Component
@@ -57,6 +58,10 @@ export struct DotSyncPage {
       normalized = normalized.substring(0, normalized.length - 1);
     }
     return normalized;
+  }
+
+  private usesCleartextHttp(): boolean {
+    return this.baseUrl.trim().toLowerCase().startsWith('http://');
   }
 
   private hasChanges(): boolean {
@@ -133,7 +138,7 @@ export struct DotSyncPage {
         await DotSyncService.push(this.context());
         await this.reload();
         this.status = '当前学期的课程与考试已上传';
-        this.toast('已上传到墨水屏服务');
+        this.toast('已上传到外部推送服务');
       } catch (failure) {
         this.error = this.errorText(failure as Object, '上传失败，请稍后重试');
         await this.reload();
@@ -155,7 +160,7 @@ export struct DotSyncPage {
     this.error = '';
     this.status = '';
     if (!this.pushEnabled) {
-      this.error = '请先开启墨水屏推送';
+      this.error = '请先开启外部推送';
       return;
     }
     this.busy = true;
@@ -163,7 +168,7 @@ export struct DotSyncPage {
       await DotSyncService.push(this.context());
       await this.reload();
       this.status = '已重新上传当前学期的课程与考试';
-      this.toast('已重新上传到墨水屏服务');
+      this.toast('已重新上传到外部推送服务');
     } catch (failure) {
       this.error = this.errorText(failure as Object, '上传失败，请稍后重试');
       await this.reload();
@@ -185,7 +190,7 @@ export struct DotSyncPage {
       await DotSyncService.save(this.context(), false, url, '');
       await this.reload();
       this.status = '已关闭本机自动上传';
-      this.toast('已关闭墨水屏推送');
+      this.toast('已关闭外部推送');
     } catch (failure) {
       this.pushEnabled = this.savedEnabled;
       this.error = this.errorText(failure as Object, '关闭失败，请重试');
@@ -232,7 +237,7 @@ export struct DotSyncPage {
       this.lastSuccess = 0;
       this.lastError = '';
       this.status = '已清除本机配置和上传令牌';
-      this.toast('已清除墨水屏推送配置');
+      this.toast('已清除外部推送配置');
     } catch (failure) {
       this.error = this.errorText(failure as Object, '清除配置失败，请重试');
     } finally {
@@ -269,7 +274,7 @@ export struct DotSyncPage {
     HdsNavDestination() {
       Scroll() {
         Column({ space: 14 }) {
-          Text('将当前学期的课程、考试和时间地点（含调停课）上传到自建 HTTPS 服务；' +
+          Text('将当前学期的课程、考试和时间地点（含调停课）上传到自建服务；' +
             '不新增教务登录，失败不影响原流程。')
             .fontSize(AppTheme.FONT_CAPTION)
             .fontColor(AppTheme.TEXT_SECONDARY)
@@ -305,6 +310,18 @@ export struct DotSyncPage {
               .onChange((value: string) => {
                 this.baseUrl = value;
               })
+            Text('公网需使用 HTTPS。本机或内网可填 HTTP 地址，如 http://10.144.144.5:8787。')
+              .fontSize(AppTheme.FONT_TINY)
+              .fontColor(AppTheme.TEXT_TERTIARY)
+              .width('100%')
+              .lineHeight(16)
+            if (this.usesCleartextHttp()) {
+              Text('HTTP 会明文传输令牌和课表，请仅在可信网络中使用。')
+                .fontSize(AppTheme.FONT_TINY)
+                .fontColor('#C7362B')
+                .width('100%')
+                .lineHeight(16)
+            }
 
             Divider().color(AppTheme.DIVIDER).opacity(0.5)
 
@@ -340,7 +357,7 @@ export struct DotSyncPage {
               .fontSize(19)
               .fontColor([AppTheme.TEXT_SECONDARY])
             Column({ space: 2 }) {
-              Text('启用墨水屏推送')
+              Text('启用外部推送')
                 .fontSize(AppTheme.FONT_BODY)
                 .fontColor(AppTheme.TEXT_PRIMARY)
               Text('课表同步、编辑或切换学期后自动上传；默认关闭')
@@ -428,7 +445,7 @@ export struct DotSyncPage {
       .height('100%')
       .scrollBar(BarState.Off)
     }
-    .titleBar(immersiveTitleBar('墨水屏推送'))
+    .titleBar(immersiveTitleBar('外部推送'))
     .titleMode(HdsNavDestinationTitleMode.MINI)
     .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)

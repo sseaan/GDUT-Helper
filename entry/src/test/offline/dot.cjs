@@ -382,7 +382,7 @@ const tests = [
       baseUrl: 'https://dot.example.com/prefix',
       token: OTHER_TOKEN
     });
-    await assert.rejects(() => env.service.push(ctx), /[\u4e00-\u9fff]/);
+    await assert.rejects(() => env.service.push(ctx), /请先开启外部推送/);
     assert.equal(env.calls.requests.length, 0);
 
     await env.service.save(ctx, true, 'https://dot.example.com/prefix', '');
@@ -412,6 +412,147 @@ const tests = [
     });
     assert.equal(env.secrets.size, 0);
     assert.equal(env.hooks.onFlush, null);
+  }],
+
+  ['Dot：本地 HTTP 白名单允许并走保存、自动与手动真实上传', async () => {
+    const allowed = [
+      ['http://localhost', 'http://localhost'],
+      ['http://localhost:8787/', 'http://localhost:8787'],
+      ['http://127.0.0.1:8787/api/', 'http://127.0.0.1:8787/api'],
+      ['HTTP://127.4.5.6:8787', 'http://127.4.5.6:8787'],
+      ['http://[::1]:8787/prefix', 'http://[::1]:8787/prefix'],
+      ['http://10.144.144.25:8787', 'http://10.144.144.25:8787'],
+      ['http://10.0.0.2', 'http://10.0.0.2'],
+      ['http://172.16.0.1:8787', 'http://172.16.0.1:8787'],
+      ['http://172.31.255.254', 'http://172.31.255.254'],
+      ['http://192.168.1.20:8787/dot/', 'http://192.168.1.20:8787/dot'],
+      ['https://dot.example.com/', 'https://dot.example.com']
+    ];
+    for (const [input, normalized] of allowed) {
+      const env = createDotEnv({
+        courses: [course('c1')],
+        events: []
+      });
+      const ctx = {};
+      await env.service.save(ctx, true, input, TOKEN);
+      const loaded = await env.service.load(ctx);
+      assert.equal(loaded.enabled, true, `${input}: 应启用`);
+      assert.equal(loaded.baseUrl, normalized, `${input}: 规范化地址`);
+      assert.equal(loaded.hasToken, true, `${input}: 应绑定令牌`);
+      assert.deepEqual(storedCredential(env), {
+        baseUrl: normalized,
+        token: TOKEN
+      }, `${input}: 凭据地址`);
+
+      await env.service.refreshIfEnabled(ctx);
+      assert.equal(env.calls.requests.length, 1, `${input}: 自动上传`);
+      const autoRequest = env.calls.requests[0];
+      assert.equal(autoRequest.url, `${normalized}/v1/timetable`, input);
+      assert.equal(autoRequest.options.method, 'PUT', input);
+      assert.equal(autoRequest.options.header.Authorization, `Bearer ${TOKEN}`, input);
+      assert.equal(autoRequest.options.header['Content-Type'], 'application/json', input);
+      assert.equal(autoRequest.options.maxRedirects, 0, input);
+      const settings = await env.service.load(ctx);
+      assert.ok(settings.lastSuccess > 0, `${input}: 应记录成功`);
+      assert.equal(settings.lastError, '', `${input}: 不应记录失败`);
+
+      await env.service.refreshIfEnabled(ctx);
+      assert.equal(env.calls.requests.length, 1, `${input}: 自动上传去重`);
+
+      await env.service.push(ctx);
+      assert.equal(env.calls.requests.length, 2, `${input}: 手动强制上传`);
+      assert.equal(env.calls.requests[1].url, `${normalized}/v1/timetable`, input);
+    }
+  }],
+
+  ['Dot：公网 HTTP、主机名/凭据/端口/拼接绕过均拒绝且不上传', async () => {
+    const rejected = [
+      'http://dot.example.com',
+      'http://localhost.evil.com',
+      'http://localhost.evil.com:8787/path',
+      'http://localhost@evil.com',
+      'http://localhost:8787@evil.com',
+      'http://user:pass@localhost',
+      'http://127.0.0.1.evil.com',
+      'http://127.0.0.1@evil.com',
+      'http://127.0.0.1%2eevil.com',
+      'http://[::1]@evil.com',
+      'http://[::1].evil.com',
+      'http://localhost./',
+      'http://127.1',
+      'http://0177.0.0.1',
+      'http://0x7f000001',
+      'http://2130706433',
+      'http://0.0.0.0',
+      'http://8.8.8.8',
+      'http://11.0.0.1',
+      'http://172.15.255.255',
+      'http://172.32.0.1',
+      'http://192.169.1.1',
+      'http://169.254.1.1',
+      'http://100.64.0.1',
+      'http://198.18.0.1',
+      'http://[2001:4860:4860::8888]',
+      'http://[::ffff:127.0.0.1]',
+      'http://[::2]',
+      'http://localhost:0',
+      'http://localhost:65536',
+      'http://localhost:abc',
+      'http://localhost:',
+      'http://localhost:80:80',
+      'http://localhost/api?x=1',
+      'http://localhost/api#frag',
+      'http://localhost\\@evil.com',
+      'http://localhost/\tpath',
+      'http://',
+      'http:///api',
+      'ftp://localhost',
+      'https://user:pass@localhost',
+      'https://dot.example.com:0',
+      'https://dot.example.com?x=1',
+      'https://dot.example.com#frag',
+      'https://dot.example.com:443:80'
+    ];
+    for (const url of rejected) {
+      const env = createDotEnv({
+        courses: [course('c1')],
+        events: []
+      });
+      const ctx = {};
+      await assert.rejects(
+        () => env.service.save(ctx, true, url, TOKEN),
+        /[\u4e00-\u9fff]/,
+        `应拒绝保存：${url}`);
+      const settings = await env.service.load(ctx);
+      assert.equal(settings.enabled, false, `${url}: 不应启用`);
+      assert.equal(settings.hasToken, false, `${url}: 不应保存令牌`);
+      assert.equal(env.secrets.size, 0, `${url}: 不应写入 Asset Store`);
+      await env.service.refreshIfEnabled(ctx);
+      await assert.rejects(() => env.service.push(ctx), /[\u4e00-\u9fff]/, url);
+      assert.equal(env.calls.requests.length, 0, `${url}: 不应发送请求`);
+    }
+
+    const tampered = createDotEnv({
+      courses: [course('c1')],
+      events: []
+    });
+    const ctx = {};
+    tampered.prefs.stores.set('dot_sync_settings', new Map([
+      ['enabled', true],
+      ['baseUrl', 'http://dot.example.com'],
+      ['lastSuccess', 0],
+      ['lastError', ''],
+      ['lastHash', '']
+    ]));
+    tampered.secrets.set('gdut_helper_dot_token', JSON.stringify({
+      baseUrl: 'http://dot.example.com',
+      token: TOKEN
+    }));
+    await tampered.service.refreshIfEnabled(ctx);
+    assert.equal(tampered.calls.requests.length, 0, '篡改的公网 HTTP 配置不应自动上传');
+    assert.ok((await tampered.service.load(ctx)).lastError.length > 0);
+    await assert.rejects(() => tampered.service.push(ctx), /[\u4e00-\u9fff]/);
+    assert.equal(tampered.calls.requests.length, 0, '篡改的公网 HTTP 配置不应手动上传');
   }],
 
   ['Dot：写偏好失败时恢复旧凭据，地址与令牌不串用', async () => {

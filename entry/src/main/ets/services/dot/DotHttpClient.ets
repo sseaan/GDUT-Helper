@@ -9,9 +9,56 @@ interface DotPushReply {
   changed?: boolean;
 }
 
+function parseIpv4Octets(host: string): number[] | null {
+  const parts: string[] = host.split('.');
+  if (parts.length !== 4) {
+    return null;
+  }
+  const octets: number[] = [];
+  for (let index: number = 0; index < parts.length; index++) {
+    const part: string = parts[index];
+    if (!/^(0|[1-9][0-9]{0,2})$/.test(part)) {
+      return null;
+    }
+    const value: number = Number(part);
+    if (value > 255) {
+      return null;
+    }
+    octets.push(value);
+  }
+  return octets;
+}
+
+function isLocalIpv4(host: string): boolean {
+  const octets: number[] | null = parseIpv4Octets(host);
+  if (octets === null) {
+    return false;
+  }
+  if (octets[0] === 10 || octets[0] === 127) {
+    return true;
+  }
+  if (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) {
+    return true;
+  }
+  return octets[0] === 192 && octets[1] === 168;
+}
+
+function isLocalHttpHost(host: string, bracketed: boolean): boolean {
+  if (bracketed) {
+    const inner: string = host.substring(1, host.length - 1).toLowerCase();
+    return inner === '::1' || inner === '0:0:0:0:0:0:0:1';
+  }
+  if (host.toLowerCase() === 'localhost') {
+    return true;
+  }
+  return isLocalIpv4(host);
+}
+
 /**
- * Returns a canonical HTTPS base URL without trailing slashes, or an empty
- * string when the value is not an HTTPS URL without credentials/query/fragment.
+ * Returns a canonical base URL without trailing slashes, or an empty string.
+ * HTTPS is required for public hosts; cleartext HTTP is only accepted for
+ * localhost, loopback (127/8, [::1]) and RFC1918 private IPv4 addresses.
+ * Credentials, query strings, fragments and backslashes are always rejected.
  */
 export function normalizeDotBaseUrl(value: string): string {
   if (typeof value !== 'string') {
@@ -22,31 +69,44 @@ export function normalizeDotBaseUrl(value: string): string {
     return '';
   }
   const lower: string = raw.toLowerCase();
-  if (!lower.startsWith('https://')) {
+  let scheme: string = '';
+  let rest: string = '';
+  if (lower.startsWith('https://')) {
+    scheme = 'https';
+    rest = raw.substring(8);
+  } else if (lower.startsWith('http://')) {
+    scheme = 'http';
+    rest = raw.substring(7);
+  } else {
     return '';
   }
   if (/[\s\u0000-\u001f\u007f]/.test(raw) || raw.includes('?') || raw.includes('#') ||
     raw.includes('\\')) {
     return '';
   }
-  const rest: string = raw.substring(8);
   if (rest.length === 0) {
     return '';
   }
   const slashIndex: number = rest.indexOf('/');
   const authority: string = slashIndex >= 0 ? rest.substring(0, slashIndex) : rest;
   let path: string = slashIndex >= 0 ? rest.substring(slashIndex) : '';
-  if (authority.length === 0 || authority.includes('@')) {
+  if (authority.length === 0 || authority.includes('@') || authority.includes('%')) {
     return '';
   }
-  let host: string = authority;
+  let host: string = '';
   let port: string = '';
+  let bracketed: boolean = false;
   if (authority.startsWith('[')) {
     const closeIndex: number = authority.indexOf(']');
     if (closeIndex <= 1) {
       return '';
     }
+    const inner: string = authority.substring(1, closeIndex);
+    if (inner.length === 0 || !/^[0-9a-fA-F:.]+$/.test(inner) || inner.indexOf(':') < 0) {
+      return '';
+    }
     host = authority.substring(0, closeIndex + 1);
+    bracketed = true;
     const after: string = authority.substring(closeIndex + 1);
     if (after.length > 0) {
       if (!after.startsWith(':')) {
@@ -55,6 +115,9 @@ export function normalizeDotBaseUrl(value: string): string {
       port = after.substring(1);
     }
   } else {
+    if (authority.includes('[') || authority.includes(']')) {
+      return '';
+    }
     const colonIndex: number = authority.indexOf(':');
     if (colonIndex >= 0) {
       if (authority.indexOf(':', colonIndex + 1) >= 0) {
@@ -62,9 +125,11 @@ export function normalizeDotBaseUrl(value: string): string {
       }
       host = authority.substring(0, colonIndex);
       port = authority.substring(colonIndex + 1);
+    } else {
+      host = authority;
     }
   }
-  if (host.length === 0 || host === '[]') {
+  if (host.length === 0) {
     return '';
   }
   if (port.length > 0) {
@@ -78,11 +143,13 @@ export function normalizeDotBaseUrl(value: string): string {
   } else if (authority.endsWith(':')) {
     return '';
   }
+  if (scheme === 'http' && !isLocalHttpHost(host, bracketed)) {
+    return '';
+  }
   while (path.endsWith('/')) {
     path = path.substring(0, path.length - 1);
   }
-  const canonicalAuthority: string = raw.substring(8, 8 + authority.length);
-  return `https://${canonicalAuthority}${path}`;
+  return `${scheme}://${authority}${path}`;
 }
 
 export function isBlankDotToken(token: string): boolean {
@@ -143,7 +210,7 @@ export async function putDotTimetable(
 ): Promise<boolean> {
   const normalized: string = normalizeDotBaseUrl(baseUrl);
   if (normalized.length === 0) {
-    throw new Error('服务地址必须是不含账号、查询参数或片段的 HTTPS 地址');
+    throw new Error('服务地址必须是 HTTPS 地址，或仅限本机/局域网私有地址的 HTTP 地址，且不能包含账号、查询参数或片段');
   }
   if (!isValidDotToken(token)) {
     throw new Error('上传令牌至少需要 16 位可见 ASCII 字符，且不能包含空白');
