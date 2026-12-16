@@ -893,6 +893,72 @@ const workflowTests = [
     assert.ok(committedTx.ops.some((entry) => entry.kind === 'insert' && entry.table === 'course_exceptions'));
   }],
 
+  ['事务：按周同步只更新目标周内容，保留其它周且 zc 不一致不串用', async () => {
+    const env = createServiceEnv();
+    const { Database, TimetableRepository, TimetableSyncService, rdb, state, loader } = env;
+    const content = loader.load('domain/timetable/CourseContent');
+    await Database.get({});
+    const current = semester('sem-1', '202601', true);
+    await TimetableRepository.saveSemester({}, current);
+    await TimetableRepository.saveCourse({}, course({
+      id: 'imp-a', semesterId: 'sem-1', name: '高等数学A', weekday: 1,
+      startPeriod: 1, endPeriod: 2, weeks: [16, 17, 18], source: 'IMPORT',
+      content: ''
+    }));
+
+    state.weekData = {
+      lessons: [{
+        kcmc: '高等数学A', kcbh: '', jxbmc: '', jcdm2: '01,02', xq: '1',
+        jxcdmc: '教1-101', teaxms: '张老师', zc: 16, sknrjj: '第16周内容'
+      }],
+      days: []
+    };
+    await TimetableSyncService.syncWeek({}, current, 16);
+    let saved = await TimetableRepository.getCourse({}, 'imp-a');
+    assert.equal(content.resolveCourseContent(saved.content, 'IMPORT', 16), '第16周内容');
+    assert.equal(content.resolveCourseContent(saved.content, 'IMPORT', 17), '');
+
+    state.weekData = {
+      lessons: [{
+        kcmc: '高等数学A', kcbh: '', jxbmc: '', jcdm2: '01,02', xq: '1',
+        jxcdmc: '教1-101', teaxms: '张老师', zc: 17, sknrjj: '第17周内容'
+      }],
+      days: []
+    };
+    await TimetableSyncService.syncWeek({}, current, 17);
+    saved = await TimetableRepository.getCourse({}, 'imp-a');
+    assert.equal(content.resolveCourseContent(saved.content, 'IMPORT', 16), '第16周内容');
+    assert.equal(content.resolveCourseContent(saved.content, 'IMPORT', 17), '第17周内容');
+    assert.equal(content.resolveCourseContent(saved.content, 'IMPORT', 18), '');
+
+    state.weekData = {
+      lessons: [{
+        kcmc: '高等数学A', kcbh: '', jxbmc: '', jcdm2: '01,02', xq: '1',
+        jxcdmc: '教1-101', teaxms: '张老师', zc: 18, sknrjj: ''
+      }],
+      days: []
+    };
+    await TimetableSyncService.syncWeek({}, current, 18);
+    saved = await TimetableRepository.getCourse({}, 'imp-a');
+    assert.equal(content.resolveCourseContent(saved.content, 'IMPORT', 16), '第16周内容');
+    assert.equal(content.resolveCourseContent(saved.content, 'IMPORT', 17), '第17周内容');
+    assert.equal(content.resolveCourseContent(saved.content, 'IMPORT', 18), '');
+
+    state.weekData = {
+      lessons: [{
+        kcmc: '高等数学A', kcbh: '', jxbmc: '', jcdm2: '01,02', xq: '1',
+        jxcdmc: '教1-101', teaxms: '张老师', zc: 17, sknrjj: '不应写入第18周'
+      }],
+      days: []
+    };
+    await assert.rejects(() => TimetableSyncService.syncWeek({}, current, 18), /周次与请求不一致/);
+    saved = await TimetableRepository.getCourse({}, 'imp-a');
+    assert.equal(content.resolveCourseContent(saved.content, 'IMPORT', 18), '');
+    assert.equal(saved.content.includes('不应写入第18周'), false);
+    assert.equal((await TimetableRepository.listExceptions({}, 'sem-1')).length, 0);
+    assert.equal(rdb.lastTransaction().status, 'committed');
+  }],
+
   ['事务：ICS 批内/库内去重，第 50 条 insert 返回 -1 整批回滚', async () => {
     const env = createServiceEnv();
     const { Database, TimetableRepository, IcsImportService, rdb } = env;

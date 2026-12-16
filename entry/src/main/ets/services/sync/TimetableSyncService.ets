@@ -22,7 +22,11 @@ import { TimetableRepository } from '../../data/TimetableRepository';
 import { Database } from '../../data/Database';
 import { CoursePalette } from '../../common/CoursePalette';
 import { SyncPlan } from '../../domain/model/SyncPlan';
-import { weekOf } from '../../domain/timetable/TimetableEngine';
+import {
+  mergeCourseContents,
+  mergeCourseWeekContent,
+  mergeWeekContentUpdates
+} from '../../domain/timetable/CourseContent';
 
 /** Imports the GDUT jxfw timetable and exams with deterministic IDs. */
 export class TimetableSyncService {
@@ -43,38 +47,9 @@ export class TimetableSyncService {
       throw new JxfwError('教务系统未返回该学期课表，可能尚未发布或登录已失效', JxfwErrorKind.PROTOCOL);
     }
 
-    let startDate: string = '';
-    // Week 1 is always fetched so a freshly selected term gets its real start date.
-    const weekPool: Map<number, JxfwWeek> = new Map<number, JxfwWeek>();
-    try {
-      const firstWeek: JxfwWeek = await client.fetchWeekData(term, 1);
-      weekPool.set(1, firstWeek);
-      startDate = JxfwParser.firstMonday(firstWeek);
-    } catch (error) {
-      // Start date falls back to the stored semester value.
-    }
-    const currentWeek: number = weekOf(semester.startDate, new Date());
-    const contentWeeks: number[] = [];
-    const candidates: number[] = [currentWeek, currentWeek + 1, currentWeek - 1, 1];
-    for (const candidate of candidates) {
-      if (candidate < 1 || candidate > semester.totalWeeks || contentWeeks.indexOf(candidate) >= 0) {
-        continue;
-      }
-      contentWeeks.push(candidate);
-    }
-    for (const week of contentWeeks) {
-      if (weekPool.has(week)) {
-        continue;
-      }
-      try {
-        weekPool.set(week, await client.fetchWeekData(term, week));
-      } catch (error) {
-        // A missing week only costs that week's 授课内容.
-      }
-    }
-
     const remoteCourses: Course[] = [];
     const remoteKeys: string[] = [];
+    const scheduledWeeks: number[] = [1];
     for (const lesson of lessons) {
       const course: Course | null = TimetableSyncService.toCourse(semester, term, lesson);
       if (course === null) {
@@ -85,11 +60,42 @@ export class TimetableSyncService {
       }
       remoteKeys.push(course.id);
       remoteCourses.push(course);
+      for (const week of course.weeks) {
+        if (scheduledWeeks.indexOf(week) < 0) {
+          scheduledWeeks.push(week);
+        }
+      }
     }
     if (remoteCourses.length === 0) {
       throw new JxfwError('教务系统未返回有效课程，已取消本次同步', JxfwErrorKind.PROTOCOL);
     }
-    TimetableSyncService.applyWeekContent(remoteCourses, weekPool, contentWeeks);
+
+    // 覆盖远程课程实际排课的周次并集，每批 3 个并行抓取，每周只抓一次；
+    // 单周失败不影响其它周，也不覆盖已有的其它周缓存内容。
+    scheduledWeeks.sort((a: number, b: number) => a - b);
+    const weekPool: Map<number, JxfwWeek> = new Map<number, JxfwWeek>();
+    const batchSize: number = 3;
+    for (let offset = 0; offset < scheduledWeeks.length; offset += batchSize) {
+      const batch: number[] = scheduledWeeks.slice(offset, offset + batchSize);
+      const results: (JxfwWeek | null)[] = await Promise.all(batch.map(
+        async (week: number): Promise<JxfwWeek | null> => {
+          try {
+            return await client.fetchWeekData(term, week);
+          } catch (error) {
+            // 单周失败只损失该周授课内容，其它周继续。
+            return null;
+          }
+        }));
+      for (let index = 0; index < batch.length; index++) {
+        const weekData: JxfwWeek | null = results[index];
+        if (weekData !== null) {
+          weekPool.set(batch[index], weekData);
+        }
+      }
+    }
+    const firstWeek: JxfwWeek | undefined = weekPool.get(1);
+    const startDate: string = firstWeek === undefined ? '' : JxfwParser.firstMonday(firstWeek);
+    TimetableSyncService.applyWeekContent(remoteCourses, weekPool);
     TimetableSyncService.assignColors(remoteCourses);
     let totalWeeks: number = 0;
     for (const course of remoteCourses) {
@@ -113,14 +119,13 @@ export class TimetableSyncService {
       }
       const current: Course | undefined =
         existing.find((course: Course) => course.id === remote.id);
-      const contentMissing: boolean = current !== undefined &&
-        current.content.length === 0 && remote.content.length > 0;
-      // 教务每周的 sknrjj 会变（本周讲什么），非空时同步过来；旧值只在远端为空时保留。
-      const contentChanged: boolean = current !== undefined && remote.content.length > 0 &&
-        remote.content !== current.content;
       if (current === undefined) {
         add.push(remote);
-      } else if (!TimetableSyncService.sameCourse(current, remote) || contentMissing || contentChanged) {
+        continue;
+      }
+      // 仅合并本次抓到的周；其它周内容与旧版未带周次的值都保留且不串用。
+      const mergedContent: string = mergeCourseContents(current.content, remote.content);
+      if (!TimetableSyncService.sameCourse(current, remote) || mergedContent !== current.content) {
         update.push({
           id: current.id,
           semesterId: current.semesterId,
@@ -132,7 +137,7 @@ export class TimetableSyncService {
           endPeriod: remote.endPeriod,
           weeks: remote.weeks,
           colorKey: remote.colorKey,
-          content: remote.content.length > 0 ? remote.content : current.content,
+          content: mergedContent,
           note: remote.note,
           source: 'IMPORT',
           createdAt: current.createdAt,
@@ -266,6 +271,9 @@ export class TimetableSyncService {
     if (weekData.lessons.length === 0) {
       throw new JxfwError(`第 ${week} 周没有返回课程数据`, JxfwErrorKind.PROTOCOL);
     }
+    if (TimetableSyncService.lessonsForWeek(weekData, week).length === 0) {
+      throw new JxfwError(`第 ${week} 周返回的课程周次与请求不一致`, JxfwErrorKind.PROTOCOL);
+    }
     return Database.transaction(context,
       (tx: relationalStore.Transaction): Promise<SyncSummary> =>
         TimetableSyncService.applyWeekInTx(context, semester, week, weekData, tx));
@@ -280,6 +288,7 @@ export class TimetableSyncService {
   ): Promise<SyncSummary> {
     const courses: Course[] = (await TimetableRepository.listCourses(context, semester.id, tx))
       .filter((course: Course) => course.source === 'IMPORT');
+    const weekLessons: JxfwWeekLesson[] = TimetableSyncService.lessonsForWeek(weekData, week);
     const weekExceptions: CourseException[] =
       await TimetableRepository.listExceptions(context, semester.id, tx);
     const manualCourseIds: string[] = weekExceptions
@@ -295,7 +304,7 @@ export class TimetableSyncService {
       if (course.weeks.indexOf(week) < 0 || manualCourseIds.indexOf(course.id) >= 0) {
         continue;
       }
-      const candidates: JxfwWeekLesson[] = weekData.lessons.filter((lesson) =>
+      const candidates: JxfwWeekLesson[] = weekLessons.filter((lesson: JxfwWeekLesson) =>
         JxfwParser.normalizeCourseName(lesson.kcmc) === course.name);
       let match: JxfwWeekLesson | undefined = candidates.find((lesson) => {
         const p = JxfwParser.periods(lesson.jcdm2);
@@ -339,8 +348,11 @@ export class TimetableSyncService {
       if (periods.length === 0 || weekday < 1 || weekday > 7) {
         continue;
       }
-      if (match.sknrjj.length > 0 && match.sknrjj !== course.content) {
-        await TimetableRepository.updateCourseContent(context, course.id, match.sknrjj, tx);
+      if (match.sknrjj.length > 0) {
+        const nextContent: string = mergeCourseWeekContent(course.content, week, match.sknrjj);
+        if (nextContent !== course.content) {
+          await TimetableRepository.updateCourseContent(context, course.id, nextContent, tx);
+        }
       }
       const roomChanged: boolean = room.length > 0 && !TimetableSyncService.sameRoom(course.room, room);
       const changed: boolean = weekday !== course.weekday ||
@@ -365,7 +377,7 @@ export class TimetableSyncService {
         updated++;
       }
     }
-    for (const lesson of weekData.lessons) {
+    for (const lesson of weekLessons) {
       const lessonName: string = JxfwParser.normalizeCourseName(lesson.kcmc);
       if (seenNames.indexOf(lessonName) < 0 && warnings.indexOf(lessonName) < 0) {
         warnings.push(`未匹配课程：${lessonName}`);
@@ -382,41 +394,56 @@ export class TimetableSyncService {
   }
 
   /**
-   * 按优先级（本周 → 下周 → 第 1 周）收集每周的 sknrjj。
-   *
-   * 教务只有按周课表稳定带授课内容：全学期课表的 sknrjj 可能为空，
-   * 而某一周也可能整周没有内容（假期、未排课）。所以这里多周兜底，
-   * 每门课取第一个非空值，并且不会用空值覆盖已有内容。
+   * 每门课只遍历自己的 weeks，并把该周 sknrjj 写入自己的周键；
+   * 空周/缺失周不向其它周回退，已有其它周内容由合并函数保留。
    */
-  private static applyWeekContent(courses: Course[],
-    weeks: Map<number, JxfwWeek>, order: number[]): void {
-    const ordered: JxfwWeek[] = [];
-    for (const week of order) {
-      const data: JxfwWeek | undefined = weeks.get(week);
-      if (data !== undefined && ordered.indexOf(data) < 0) {
-        ordered.push(data);
-      }
-    }
-    const firstWeek: JxfwWeek | undefined = weeks.get(1);
-    if (firstWeek !== undefined && ordered.indexOf(firstWeek) < 0) {
-      ordered.push(firstWeek);
-    }
+  private static applyWeekContent(courses: Course[], weeks: Map<number, JxfwWeek>): void {
     for (const course of courses) {
-      // 本周内容优先；本周没有内容时依次退到下周、第 1 周，最后保留全学期课表里的值。
-      for (const week of ordered) {
-        const match: JxfwWeekLesson | undefined = TimetableSyncService.matchWeekLesson(course, week);
-        if (match !== undefined && match.sknrjj.length > 0) {
-          course.content = match.sknrjj.trim();
-          break;
+      const updates: Map<number, string> = new Map<number, string>();
+      for (const week of course.weeks) {
+        const data: JxfwWeek | undefined = weeks.get(week);
+        if (data === undefined) {
+          continue;
         }
+        const match: JxfwWeekLesson | undefined =
+          TimetableSyncService.matchWeekLesson(course, data, week);
+        if (match !== undefined) {
+          const content: string = match.sknrjj.trim();
+          if (content.length > 0) {
+            updates.set(week, content);
+          }
+        }
+      }
+      if (updates.size > 0) {
+        course.content = mergeWeekContentUpdates(course.content, updates);
       }
     }
   }
 
+  private static lessonsForWeek(weekData: JxfwWeek, week: number): JxfwWeekLesson[] {
+    return weekData.lessons.filter((lesson: JxfwWeekLesson) =>
+      TimetableSyncService.lessonBelongsToWeek(lesson, week));
+  }
+
+  /** zc 明确写了其它周次时不能把该条记录/授课内容串用给请求周（兼容数字/字符串）。 */
+  private static lessonBelongsToWeek(lesson: JxfwWeekLesson, week: number): boolean {
+    const raw: string = String(lesson.zc ?? '').trim();
+    if (raw.length === 0) {
+      return true;
+    }
+    const weeks: number[] = JxfwParser.weeks(raw);
+    return weeks.indexOf(week) >= 0;
+  }
+
   /** 名字 + 星期 + 节次精确匹配；不中时退让到星期重叠、最后退让到同名唯一。 */
-  private static matchWeekLesson(course: Course, week: JxfwWeek): JxfwWeekLesson | undefined {
-    const sameName: JxfwWeekLesson[] = week.lessons.filter((lesson: JxfwWeekLesson) =>
-      JxfwParser.normalizeCourseName(lesson.kcmc) === course.name);
+  private static matchWeekLesson(
+    course: Course,
+    week: JxfwWeek,
+    requestedWeek: number
+  ): JxfwWeekLesson | undefined {
+    const sameName: JxfwWeekLesson[] = TimetableSyncService.lessonsForWeek(week, requestedWeek)
+      .filter((lesson: JxfwWeekLesson) =>
+        JxfwParser.normalizeCourseName(lesson.kcmc) === course.name);
     if (sameName.length === 0) {
       return undefined;
     }

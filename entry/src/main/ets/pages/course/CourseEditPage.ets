@@ -7,6 +7,11 @@ import { Course, Semester, weekdayLabel } from '../../domain/model/TimetableMode
 import { CourseEditParam } from '../../domain/model/NavParams';
 import { TimetableRepository } from '../../data/TimetableRepository';
 import { TimetableState } from '../../state/TimetableState';
+import { weekOf } from '../../domain/timetable/TimetableEngine';
+import {
+  courseContentForWeek,
+  setCourseContentForWeek
+} from '../../domain/timetable/CourseContent';
 
 @Component
 export struct CourseEditPage {
@@ -32,6 +37,8 @@ export struct CourseEditPage {
   @State source: string = 'MANUAL';
   @State loading: boolean = true;
   @State saving: boolean = false;
+  private originalContent: string = '';
+  @State editWeek: number = 1;
 
   aboutToAppear(): void {
     this.load();
@@ -41,11 +48,30 @@ export struct CourseEditPage {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
 
+  private resolveEditWeek(semester: Semester | null): number {
+    if (this.param.week !== undefined && this.param.week > 0) {
+      return this.param.week;
+    }
+    if (this.param.makeupWeek !== undefined && this.param.makeupWeek > 0) {
+      return this.param.makeupWeek;
+    }
+    if (semester !== null && semester.startDate.trim().length > 0) {
+      const now: Date = new Date();
+      const today: Date = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+      const current: number = weekOf(semester.startDate, today);
+      if (current >= 1) {
+        return current;
+      }
+    }
+    return 1;
+  }
+
   private async load(): Promise<void> {
     try {
       const semester: Semester | null =
         await TimetableRepository.getSemester(this.context(), this.param.semesterId);
       this.semester = semester;
+      this.editWeek = this.resolveEditWeek(semester);
       if (this.param.courseId.length > 0) {
         const course: Course | null =
           await TimetableRepository.getCourse(this.context(), this.param.courseId);
@@ -59,7 +85,8 @@ export struct CourseEditPage {
           this.selectedWeeks = course.weeks.slice();
           this.colorKey = course.colorKey;
           this.note = course.note;
-          this.content = course.content;
+          this.originalContent = course.content;
+          this.content = courseContentForWeek(course, this.editWeek);
           this.createdAt = course.createdAt;
           if (course.source.length > 0) {
             this.source = course.source;
@@ -77,8 +104,10 @@ export struct CourseEditPage {
           this.endPeriod = source.endPeriod;
           this.colorKey = source.colorKey;
           this.note = source.note;
-          this.content = source.content;
-          const week: number = this.param.makeupWeek !== undefined ? this.param.makeupWeek : 1;
+          const week: number = this.param.makeupWeek !== undefined && this.param.makeupWeek > 0
+            ? this.param.makeupWeek : 1;
+          this.editWeek = week;
+          this.content = courseContentForWeek(source, week);
           this.selectedWeeks = [week];
         }
       } else if (semester !== null) {
@@ -155,6 +184,11 @@ export struct CourseEditPage {
     }
     this.saving = true;
     try {
+      let savedContent: string = this.content;
+      if (this.param.courseId.length > 0 && this.source === 'IMPORT') {
+        savedContent = setCourseContentForWeek(
+          this.originalContent, this.source, this.editWeek, this.content);
+      }
       const course: Course = {
         id: this.param.courseId,
         semesterId: this.semester.id,
@@ -166,13 +200,14 @@ export struct CourseEditPage {
         endPeriod: this.endPeriod,
         weeks: this.selectedWeeks.slice(),
         colorKey: this.colorKey,
-        content: this.content,
+        content: savedContent,
         note: this.note.trim(),
         source: this.source,
         createdAt: this.createdAt,
         updatedAt: 0
       };
       await TimetableRepository.saveCourse(this.context(), course);
+      this.originalContent = savedContent;
       TimetableState.bump();
       this.onDone();
     } catch (error) {
@@ -374,7 +409,9 @@ export struct CourseEditPage {
           .borderRadius(AppTheme.CARD_RADIUS)
           .alignItems(HorizontalAlign.Start)
 
-          this.sectionTitle($r('app.string.course_content'))
+          this.sectionTitle(this.source === 'IMPORT'
+            ? `授课内容（第 ${this.editWeek} 周）`
+            : '授课内容')
           TextArea({ text: this.content, placeholder: '教务同步的授课内容，可手动补充或修改' })
             .height(80)
             .backgroundColor(AppTheme.CARD_BG)

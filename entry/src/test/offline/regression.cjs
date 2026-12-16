@@ -91,9 +91,11 @@ function createSyncEnv(config) {
 
   const { JxfwParser } = loader.load('services/jxfw/JxfwParser');
   const { TimetableRepository } = loader.load('data/TimetableRepository');
+  const weekCalls = [];
   const state = {
     lessonHtml: (config && config.lessonHtml) || fixture('jxfw-all-kb.sample.html'),
     weekJson: fixture('jxfw-week.sample.json'),
+    weekJsonForWeek: (config && config.weekJsonForWeek) || null,
     examRaw: (config && config.examRaw) || fixture('jxfw-exams.sample.json')
   };
 
@@ -101,7 +103,11 @@ function createSyncEnv(config) {
     async fetchAllLessons() {
       return JxfwParser.parseLessons(state.lessonHtml);
     }
-    async fetchWeekData() {
+    async fetchWeekData(term, week) {
+      weekCalls.push(week);
+      if (state.weekJsonForWeek !== null) {
+        return JxfwParser.parseWeek(state.weekJsonForWeek(week));
+      }
       return JxfwParser.parseWeek(state.weekJson);
     }
     async fetchExamList() {
@@ -172,9 +178,11 @@ function createSyncEnv(config) {
 
   const { TimetableSyncService } = loader.load('services/sync/TimetableSyncService');
   const { IcsImportService } = loader.load('services/importexport/IcsImportService');
+  const CourseContent = loader.load('domain/timetable/CourseContent');
+  const engine = loader.load('domain/timetable/TimetableEngine');
 
   return {
-    semester, events, courses, state,
+    semester, events, courses, state, weekCalls, loader, CourseContent, engine,
     TimetableSyncService,
     async importIcs(text) {
       const preview = await IcsImportService.preview({}, text);
@@ -188,6 +196,102 @@ function createSyncEnv(config) {
         ...overrides
       });
     }
+  };
+}
+
+function weekPayloadFor(week, contents, zcOverride) {
+  const base = JSON.parse(fixture('jxfw-week.sample.json'));
+  base.data[0] = base.data[0].map((lesson) => ({
+    ...lesson,
+    zc: zcOverride !== undefined ? zcOverride : `${week}`,
+    sknrjj: (contents && contents[lesson.kcmc]) || ''
+  }));
+  return JSON.stringify(base);
+}
+
+function startDateForCurrentWeek(engine, week) {
+  const now = new Date();
+  const today = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+  const monday = engine.mondayOf(today);
+  return engine.isoDate(new Date(monday.getTime() - (week - 1) * 7 * 86400000));
+}
+
+function loadCourseEditProbe() {
+  const loader = createLoader();
+  stubLoader(loader);
+  const prefs = createPreferences();
+  loader.provide('@kit.ArkData', { preferences: prefs.preferences, relationalStore: {} });
+  loader.mock('data/Database', createDatabaseMock({}));
+  const contentModule = loader.load('domain/timetable/CourseContent');
+  const engine = loader.load('domain/timetable/TimetableEngine');
+  const source = fs.readFileSync(path.join(MAIN_ETS, 'pages/course/CourseEditPage.ets'), 'utf8');
+  const start = source.indexOf('  private resolveEditWeek(');
+  const end = source.indexOf('  private deleteCourse(', start);
+  assert.ok(start >= 0 && end > start, '未找到 CourseEditPage 编辑方法');
+  const methods = source.slice(start, end);
+  const saved = [];
+  let bumpCount = 0;
+  let course = null;
+  const repository = {
+    async getSemester() {
+      return {
+        id: 'sem-1', name: '2026秋', startDate: '2026-08-31', totalWeeks: 20,
+        termCode: '202601', isCurrent: true, createdAt: 1, updatedAt: 1
+      };
+    },
+    async getCourse(context, id) {
+      return id === (course && course.id) ? course : null;
+    },
+    async saveCourse(context, value) {
+      saved.push({ ...value, weeks: value.weeks.slice() });
+      return value.id || 'new-id';
+    }
+  };
+  const Probe = compileSnippet(`class Probe {\n${methods}\n}`, {
+    TimetableRepository: repository,
+    TimetableState: {
+      bump() {
+        bumpCount++;
+      }
+    },
+    weekOf: engine.weekOf,
+    courseContentForWeek: contentModule.courseContentForWeek,
+    setCourseContentForWeek: contentModule.setCourseContentForWeek
+  }, 'Probe');
+  return {
+    Probe,
+    contentModule,
+    saved,
+    bumps() {
+      return bumpCount;
+    },
+    setCourse(value) {
+      course = value;
+    },
+    make(param) {
+      const probe = new Probe();
+      Object.assign(probe, {
+        param,
+        semester: null,
+        name: '', teacher: '', room: '', weekday: 1, startPeriod: 1, endPeriod: 2,
+        selectedWeeks: [], colorKey: 0, createdAt: 0, note: '', content: '', source: 'MANUAL',
+        loading: true, saving: false, originalContent: '', editWeek: 1,
+        onDone() {},
+        context() {
+          return {};
+        }
+      });
+      return probe;
+    }
+  };
+}
+
+function makeCourseFixture(overrides) {
+  return {
+    id: 'course-1', semesterId: 'sem-1', name: '高等数学A', teacher: '张老师', room: '教1-201',
+    weekday: 1, startPeriod: 1, endPeriod: 2, weeks: [16, 17], colorKey: 0,
+    content: '', note: '', source: 'IMPORT', createdAt: 1, updatedAt: 1,
+    ...(overrides || {})
   };
 }
 
@@ -291,6 +395,213 @@ const syncTests = [
     }
     assert.ok(rejected || (plan !== null && plan.hasRemoteCourses === false));
     assert.equal(env.courses.length, 4);
+  }],
+
+  ['课程内容：按课程与实际周次隔离，空周不串用，手动与旧版兼容', async () => {
+    const env = createSyncEnv();
+    const content = env.CourseContent;
+    const engine = env.engine;
+    let tagged = content.setCourseContentForWeek('', 'IMPORT', 16, '第16周内容');
+    tagged = content.setCourseContentForWeek(tagged, 'IMPORT', 17, '第17周内容');
+    const imported = makeCourseFixture({ id: 'imp-tagged', content: tagged });
+    const legacy = makeCourseFixture({
+      id: 'imp-legacy', name: '旧版课程', content: '旧版无周次内容'
+    });
+    const manual = makeCourseFixture({
+      id: 'manual', name: '手动课程', content: '手动内容', source: 'MANUAL'
+    });
+
+    assert.equal(content.resolveCourseContent(tagged, 'IMPORT', 16), '第16周内容');
+    assert.equal(content.resolveCourseContent(tagged, 'IMPORT', 17), '第17周内容');
+    assert.equal(content.resolveCourseContent(tagged, 'IMPORT', 18), '');
+    assert.equal(content.resolveCourseContent('旧版无周次内容', 'IMPORT', 16), '');
+    assert.equal(content.resolveCourseContent('手动内容', 'MANUAL', 16), '手动内容');
+
+    const expanded16 = engine.expandWeek([imported, legacy, manual], [], 16);
+    const expanded17 = engine.expandWeek([imported, legacy, manual], [], 17);
+    const byName = (list, name) => list.find((item) => item.name === name);
+    assert.equal(byName(expanded16, '高等数学A').content, '第16周内容');
+    assert.equal(byName(expanded17, '高等数学A').content, '第17周内容');
+    assert.equal(byName(expanded16, '旧版课程').content, '');
+    assert.equal(byName(expanded17, '旧版课程').content, '');
+    assert.equal(byName(expanded16, '手动课程').content, '手动内容');
+    assert.equal(byName(expanded17, '手动课程').content, '手动内容');
+
+    const merged = content.mergeWeekContentUpdates('旧版无周次内容', new Map([[16, '新16周']]));
+    assert.equal(content.resolveCourseContent(merged, 'IMPORT', 16), '新16周');
+    assert.equal(content.resolveCourseContent(merged, 'IMPORT', 17), '');
+    assert.ok(merged.includes('旧版无周次内容'));
+    assert.equal(content.setCourseContentForWeek('旧版无周次内容', 'IMPORT', 16, ''),
+      '旧版无周次内容');
+
+    const cleared = content.setCourseContentForWeek(tagged, 'IMPORT', 16, '');
+    assert.equal(content.resolveCourseContent(cleared, 'IMPORT', 16), '');
+    assert.equal(content.resolveCourseContent(cleared, 'IMPORT', 17), '第17周内容');
+  }],
+
+  ['同步：全量同步逐周保存授课内容，保留已获取其它周且不重复请求', async () => {
+    const lessonHtml = fixture('jxfw-all-kb.sample.html')
+      .replace(/"zcs": "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16"/g,
+        '"zcs": "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17"');
+    const buildWeek = (week) => {
+      const contents = {
+        1: { '高等数学A': '第1周内容' },
+        15: { '高等数学A': '第15周内容' },
+        16: { '高等数学A': '第16周内容' },
+        17: { '高等数学A': '第17周内容' }
+      };
+      return weekPayloadFor(week, contents[week] || {});
+    };
+    const env = createSyncEnv({ lessonHtml, weekJsonForWeek: buildWeek });
+    // 当前周设为第 3 周，验证全量同步仍覆盖第 16/17 周等实际排课周。
+    env.semester.startDate = startDateForCurrentWeek(env.engine, 3);
+    const content = env.CourseContent;
+
+    const plan = await env.TimetableSyncService.previewFullSync({}, env.semester);
+    assert.equal(new Set(env.weekCalls).size, env.weekCalls.length);
+    assert.ok(env.weekCalls.includes(16));
+    assert.ok(env.weekCalls.includes(17));
+    for (const week of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]) {
+      assert.ok(env.weekCalls.includes(week), `缺少第 ${week} 周抓取`);
+    }
+    const remoteMath = plan.add.find((item) => item.name === '高等数学A');
+    assert.ok(remoteMath);
+    assert.equal(content.resolveCourseContent(remoteMath.content, remoteMath.source, 1), '第1周内容');
+    assert.equal(content.resolveCourseContent(remoteMath.content, remoteMath.source, 15), '第15周内容');
+    assert.equal(content.resolveCourseContent(remoteMath.content, remoteMath.source, 16), '第16周内容');
+    assert.equal(content.resolveCourseContent(remoteMath.content, remoteMath.source, 17), '第17周内容');
+    assert.equal(content.resolveCourseContent(remoteMath.content, remoteMath.source, 5), '');
+    await env.TimetableSyncService.applyFullSync({}, env.semester, plan);
+
+    let saved = env.courses.find((item) => item.name === '高等数学A');
+    saved.content = content.setCourseContentForWeek(saved.content, 'IMPORT', 10, '第10周已获取内容');
+    env.weekCalls.length = 0;
+    const repeat = await env.TimetableSyncService.previewFullSync({}, env.semester);
+    assert.equal(repeat.update.length, 0);
+    assert.equal(new Set(env.weekCalls).size, env.weekCalls.length);
+    assert.equal(env.weekCalls.length, 17);
+
+    env.state.weekJsonForWeek = (week) => weekPayloadFor(week,
+      week === 17 ? { '高等数学A': '第17周更新内容' } : ({
+        1: { '高等数学A': '第1周内容' },
+        15: { '高等数学A': '第15周内容' },
+        16: { '高等数学A': '第16周内容' }
+      }[week] || {}));
+    const changed = await env.TimetableSyncService.previewFullSync({}, env.semester);
+    assert.equal(changed.update.length, 1);
+    await env.TimetableSyncService.applyFullSync({}, env.semester, changed);
+    saved = env.courses.find((item) => item.name === '高等数学A');
+    assert.equal(content.resolveCourseContent(saved.content, 'IMPORT', 10), '第10周已获取内容');
+    assert.equal(content.resolveCourseContent(saved.content, 'IMPORT', 16), '第16周内容');
+    assert.equal(content.resolveCourseContent(saved.content, 'IMPORT', 17), '第17周更新内容');
+    assert.equal(content.resolveCourseContent(saved.content, 'IMPORT', 5), '');
+  }],
+
+  ['同步：全量同步单周失败隔离且保留已缓存周内容', async () => {
+    const lessonHtml = fixture('jxfw-all-kb.sample.html')
+      .replace(/"zcs": "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16"/g,
+        '"zcs": "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17"');
+    let failWeek16 = false;
+    let week17Content = '第17周内容';
+    const buildWeek = (week) => {
+      if (week === 16 && failWeek16) {
+        throw new Error('模拟第16周网络失败');
+      }
+      if (week === 16) {
+        return weekPayloadFor(16, { '高等数学A': '第16周缓存内容' });
+      }
+      if (week === 17) {
+        return weekPayloadFor(17, { '高等数学A': week17Content });
+      }
+      return weekPayloadFor(week, {});
+    };
+    const env = createSyncEnv({ lessonHtml, weekJsonForWeek: buildWeek });
+    env.semester.startDate = startDateForCurrentWeek(env.engine, 3);
+    const first = await env.TimetableSyncService.previewFullSync({}, env.semester);
+    await env.TimetableSyncService.applyFullSync({}, env.semester, first);
+    let saved = env.courses.find((item) => item.name === '高等数学A');
+    assert.equal(env.CourseContent.resolveCourseContent(saved.content, 'IMPORT', 16), '第16周缓存内容');
+    assert.equal(env.CourseContent.resolveCourseContent(saved.content, 'IMPORT', 17), '第17周内容');
+
+    failWeek16 = true;
+    week17Content = '第17周更新内容';
+    env.weekCalls.length = 0;
+    const second = await env.TimetableSyncService.previewFullSync({}, env.semester);
+    assert.equal(new Set(env.weekCalls).size, env.weekCalls.length);
+    assert.ok(env.weekCalls.includes(16));
+    await env.TimetableSyncService.applyFullSync({}, env.semester, second);
+    saved = env.courses.find((item) => item.name === '高等数学A');
+    assert.equal(env.CourseContent.resolveCourseContent(saved.content, 'IMPORT', 16), '第16周缓存内容');
+    assert.equal(env.CourseContent.resolveCourseContent(saved.content, 'IMPORT', 17), '第17周更新内容');
+  }],
+
+  ['同步：按周接口 zc 明确不一致时不串用授课内容', async () => {
+    const lessonHtml = fixture('jxfw-all-kb.sample.html')
+      .replace(/"zcs": "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16"/g,
+        '"zcs": "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17"');
+    const buildWeek = (week) => {
+      if (week === 16) {
+        // zc 为数字时也要按请求周次正确匹配。
+        return weekPayloadFor(16, { '高等数学A': '第16周正确内容' }, 16);
+      }
+      if (week === 17) {
+        // zc 明确为数字 16，与请求第 17 周不一致，不能串用。
+        return weekPayloadFor(17, { '高等数学A': '不应串用的内容' }, 16);
+      }
+      return weekPayloadFor(week, {});
+    };
+    const env = createSyncEnv({ lessonHtml, weekJsonForWeek: buildWeek });
+    env.semester.startDate = startDateForCurrentWeek(env.engine, 3);
+    const plan = await env.TimetableSyncService.previewFullSync({}, env.semester);
+    assert.ok(env.weekCalls.includes(17));
+    assert.equal(new Set(env.weekCalls).size, env.weekCalls.length);
+    const remoteMath = plan.add.find((item) => item.name === '高等数学A');
+    assert.ok(remoteMath);
+    assert.ok(remoteMath.weeks.includes(17));
+    assert.equal(env.CourseContent.resolveCourseContent(remoteMath.content,
+      remoteMath.source, 16), '第16周正确内容');
+    assert.equal(env.CourseContent.resolveCourseContent(remoteMath.content,
+      remoteMath.source, 17), '');
+    assert.equal(remoteMath.content.includes('不应串用的内容'), false);
+  }],
+
+  ['课程编辑与补课：不显示序列化周映射，保存只改所选周或保留其它周', async () => {
+    const env = loadCourseEditProbe();
+    const content = env.contentModule;
+    let tagged = content.setCourseContentForWeek('', 'IMPORT', 16, '第16周内容');
+    tagged = content.setCourseContentForWeek(tagged, 'IMPORT', 17, '第17周内容');
+    const course = makeCourseFixture({ id: 'source', content: tagged });
+    env.setCourse(course);
+
+    const edit = env.make({ semesterId: 'sem-1', courseId: 'source', week: 17 });
+    await edit.load();
+    assert.equal(edit.content, '第17周内容');
+    assert.equal(edit.content.includes('GDUT_WEEK_CONTENT'), false);
+    edit.content = '第17周手工修改';
+    await edit.save();
+    const edited = env.saved[env.saved.length - 1];
+    assert.equal(content.resolveCourseContent(edited.content, 'IMPORT', 16), '第16周内容');
+    assert.equal(content.resolveCourseContent(edited.content, 'IMPORT', 17), '第17周手工修改');
+    assert.equal(content.resolveCourseContent(edited.content, 'IMPORT', 18), '');
+
+    const makeup = env.make({
+      semesterId: 'sem-1', courseId: '', sourceCourseId: 'source', makeupWeek: 16
+    });
+    await makeup.load();
+    assert.equal(makeup.content, '第16周内容');
+    assert.equal(makeup.content.includes('GDUT_WEEK_CONTENT'), false);
+    await makeup.save();
+    const madeUp = env.saved[env.saved.length - 1];
+    assert.equal(madeUp.source, 'MANUAL');
+    assert.equal(madeUp.content, '第16周内容');
+    assert.equal(madeUp.content.includes('GDUT_WEEK_CONTENT'), false);
+
+    env.setCourse(makeCourseFixture({ id: 'legacy', content: '旧版无周次内容' }));
+    const legacyEdit = env.make({ semesterId: 'sem-1', courseId: 'legacy', week: 17 });
+    await legacyEdit.load();
+    assert.equal(legacyEdit.content, '');
+    await legacyEdit.save();
+    assert.equal(env.saved[env.saved.length - 1].content, '旧版无周次内容');
   }]
 ];
 

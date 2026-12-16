@@ -152,9 +152,9 @@ struct Index {
     this.navActions.onOpenSync = () => {
       this.stack.pushPathByName('sync', null);
     };
-    this.navActions.onEditCourse = (semesterId: string, courseId: string) => {
+    this.navActions.onEditCourse = (semesterId: string, courseId: string, week?: number) => {
       this.stack.pushPathByName('course-edit',
-        { semesterId: semesterId, courseId: courseId } as CourseEditParam);
+        { semesterId: semesterId, courseId: courseId, week: week } as CourseEditParam);
     };
   }
 

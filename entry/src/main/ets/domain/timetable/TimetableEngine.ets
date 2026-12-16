@@ -7,6 +7,7 @@ import {
   displayCourseName
 } from '../model/TimetableModels';
 import { DEFAULT_PERIOD_TIMES } from '../model/Periods';
+import { resolveCourseContent } from './CourseContent';
 
 /** Date-only helpers; all arithmetic uses UTC to avoid DST shifts. */
 export function parseIsoDate(value: string): Date {
@@ -100,6 +101,7 @@ export function expandWeekWithExceptionMap(
       continue;
     }
 
+    const content: string = resolveCourseContent(course.content, course.source, week);
     if (exception !== undefined && exception.type === ExceptionType.RESCHEDULE) {
       result.push({
         courseId: course.id,
@@ -112,7 +114,7 @@ export function expandWeekWithExceptionMap(
         startPeriod: exception.newStartPeriod > 0 ? exception.newStartPeriod : course.startPeriod,
         endPeriod: exception.newEndPeriod > 0 ? exception.newEndPeriod : course.endPeriod,
         colorKey: course.colorKey,
-        content: course.content,
+        content: content,
         isException: true,
         exceptionType: exception.type,
         note: exception.note
@@ -129,7 +131,7 @@ export function expandWeekWithExceptionMap(
         startPeriod: course.startPeriod,
         endPeriod: course.endPeriod,
         colorKey: course.colorKey,
-        content: course.content,
+        content: content,
         isException: false,
         exceptionType: '',
         note: course.note

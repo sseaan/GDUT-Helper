@@ -6,7 +6,7 @@ export class AppNavActions {
   onOpenSemester: () => void = () => {};
   onAddCourse: (semesterId: string) => void = () => {};
   onAddMakeup: (semesterId: string, sourceCourseId: string, week: number) => void = () => {};
-  onEditCourse: (semesterId: string, courseId: string) => void = () => {};
+  onEditCourse: (semesterId: string, courseId: string, week?: number) => void = () => {};
   onOpenSync: () => void = () => {};
   onAddEvent: (semesterId: string, date: string, eventId: string) => void = () => {};
 }

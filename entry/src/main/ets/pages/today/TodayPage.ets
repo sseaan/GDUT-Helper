@@ -352,7 +352,8 @@ export struct TodayPage {
       onEdit: () => {
         this.showCourseSheet = false;
         if (this.semester !== null && this.selectedCourse !== null) {
-          this.nav.onEditCourse(this.semester.id, this.selectedCourse.courseId);
+          this.nav.onEditCourse(this.semester.id, this.selectedCourse.courseId,
+            this.selectedCourse.week);
         }
       },
       onAddMakeup: () => {

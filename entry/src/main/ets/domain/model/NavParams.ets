@@ -3,6 +3,7 @@ export interface CourseEditParam {
   courseId: string;
   sourceCourseId?: string;
   makeupWeek?: number;
+  week?: number;
 }
 
 export interface CourseDetailParam {
