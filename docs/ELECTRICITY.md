@@ -64,8 +64,8 @@ GET  /electricbill                              → HTML，读 billData 与 mont
    此时 `/selectmeter` 常返回错误页，需要先 `POST /phonejcbd` 再选校。
 4. **明文 HTTP**：`https://bd.bdfairy.cn` 不可达，只能走 `http://`。
    `@ohos.net.networkSecurity.isCleartextPermitted()` 默认允许，项目里 tzcs 也是 `http://`。
-5. **Cookie**：`HttpRequest.enableAutoCookie()` 是 API 26 的能力，项目最低兼容 API 23，
-   所以手写 cookie jar：读 `response.cookies`（Netscape 格式），为空时退回 `Set-Cookie` 响应头，
+5. **Cookie**：项目最低兼容 API 26（已支持 `HttpRequest.enableAutoCookie()`），
+   当前仍手写 cookie jar：读 `response.cookies`（Netscape 格式），为空时退回 `Set-Cookie` 响应头，
    按 domain 过滤后自己拼 `Cookie` 头。没有 Cookie 时 `/meter_main` 返回 `500 + errorApp`。
 
 ## 6. 待补测

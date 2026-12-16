@@ -41,8 +41,8 @@ function pick(record: Record<string, string>, key: string): string {
  * 在部分实现上会直接抛 2300047，跟随又可能卡在微信域名。
  * 实测 `/selectarea` 自己就会 Set-Cookie，所以入口请求整段省略。
  *
- * Cookie 手写维护：`HttpRequest.enableAutoCookie()` 是 API 26 才有的能力，
- * 而本项目最低兼容 API 23，所以用 response.cookies（Netscape 格式）自己攒会话。
+ * Cookie 手写维护：项目最低兼容 API 26，已支持 `HttpRequest.enableAutoCookie()`；
+ * 当前仍用 response.cookies（Netscape 格式）自己攒会话。
  */
 export class ElectricClient {
   static async query(campus: ElectricCampus, meter: string): Promise<MeterReading> {
