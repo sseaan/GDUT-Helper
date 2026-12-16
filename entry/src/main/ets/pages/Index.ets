@@ -59,6 +59,8 @@ struct Index {
   @StorageLink('immersiveEnabled') immersiveEnabled: boolean = true;
   @StorageLink('materialLevel') materialLevel: number = 10;
   @StorageLink('handednessEnabled') handednessEnabled: boolean = true;
+  @State private pageVisible: boolean = true;
+  @State private navBarVisible: boolean = true;
   private navActions: AppNavActions = new AppNavActions();
   private scanBusy: boolean = false;
   /** 「我的」在底栏的索引，扫码按钮只挂在这个 tab 的标题栏上。 */
@@ -151,6 +153,14 @@ struct Index {
       this.stack.pushPathByName('course-edit',
         { semesterId: semesterId, courseId: courseId } as CourseEditParam);
     };
+  }
+
+  onPageShow(): void {
+    this.pageVisible = true;
+  }
+
+  onPageHide(): void {
+    this.pageVisible = false;
   }
 
   aboutToDisappear(): void {
@@ -255,7 +265,10 @@ struct Index {
         }.tabBar(this.tabIcon(1))
 
         TabContent() {
-          CalendarPage({ nav: this.navActions })
+          CalendarPage({
+            nav: this.navActions,
+            visible: this.pageVisible && this.navBarVisible && this.currentTab === 2
+          })
         }.tabBar(this.tabIcon(2))
 
         TabContent() {
@@ -287,14 +300,14 @@ struct Index {
       .scrollable(false)
       .animationDuration(280)
       .barFloatingStyle({
-        barWidth: { smallWidth: 340, mediumWidth: 420, largeWidth: 500 },
+        barWidth: { mediumWidth: 420, largeWidth: 500 },
         barSideMargin: 12,
         barBottomMargin: AppTheme.TAB_BAR_BOTTOM_MARGIN,
         adaptToHandedness: this.handednessEnabled,
         lightColor: ThemeColor.alpha(this.brandColor, 0.28),
         systemMaterialEffect: {
-          materialType: ImmersiveMaterial.type(),
-          materialLevel: ImmersiveMaterial.level()
+          materialType: ImmersiveMaterial.type(this.immersiveEnabled),
+          materialLevel: ImmersiveMaterial.level(this.materialLevel)
         }
       })
       .onChange((index: number) => {
@@ -309,6 +322,9 @@ struct Index {
     .mode(NavigationMode.Stack)
     .navDestination(this.routeMap)
     .hideBackButton(true)
+    .onNavBarStateChange((visible: boolean) => {
+      this.navBarVisible = visible;
+    })
     .backgroundColor(AppTheme.BG)
     .width('100%')
     .height('100%')

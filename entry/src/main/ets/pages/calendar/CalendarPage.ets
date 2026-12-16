@@ -1,13 +1,12 @@
 import { common } from '@kit.AbilityKit';
-import { uiMaterial } from '@kit.ArkUI';
-import { DividerMode, HdsTabs, HdsTabsController } from '@kit.UIDesignKit';
 import { AppTheme } from '../../common/Theme';
 import { ThemeColor } from '../../common/ThemeColor';
 import { AppNavActions } from '../../common/AppNavActions';
 import { CoursePalette } from '../../common/CoursePalette';
+import { CalendarViewCapsule } from '../../components/CalendarViewCapsule';
 import { CourseSheet } from '../../components/CourseSheet';
-import { ImmersiveMaterial } from '../../common/ImmersiveMaterial';
 import { RoundIconButton } from '../../components/RoundIconButton';
+import { HandednessState } from '../../state/HandednessState';
 import {
   Course,
   CourseException,
@@ -16,10 +15,10 @@ import {
   Semester
 } from '../../domain/model/TimetableModels';
 import { DEFAULT_PERIOD_TIMES } from '../../domain/model/Periods';
-import { expandWeek, isCourseEndedOn, isoDate, parseIsoDate, weekOf } from '../../domain/timetable/TimetableEngine';
+import { isCourseEndedOn, isoDate, weekOf } from '../../domain/timetable/TimetableEngine';
 import { TimetableRepository } from '../../data/TimetableRepository';
 import { contentSignature } from '../../common/RenderKey';
-import { AgendaItem, AgendaKind, agendaForDate } from '../../domain/agenda/AgendaEngine';
+import { AgendaIndex, AgendaItem, AgendaKind } from '../../domain/agenda/AgendaEngine';
 
 interface CalendarCell {
   day: number;
@@ -40,9 +39,8 @@ export struct CalendarPage {
   nav: AppNavActions = new AppNavActions();
   @StorageLink('timetableRevision') @Watch('onRevisionChange') revision: number = 0;
   @StorageLink('clockTick') @Watch('onClockTick') clockTick: number = 0;
-  @StorageLink('immersiveEnabled') immersiveEnabled: boolean = true;
-  @StorageLink('materialLevel') materialLevel: number = 10;
-  @StorageLink('handednessEnabled') handednessEnabled: boolean = true;
+  @StorageLink('handednessEnabled') @Watch('syncHandedness') handednessEnabled: boolean = true;
+  @Prop @Watch('syncHandedness') visible: boolean = false;
   @State semester: Semester | null = null;
   @State selectedTime: number = todayUtc().getTime();
   @State mode: string = 'month';
@@ -56,38 +54,149 @@ export struct CalendarPage {
   @State weekHighlightWidth: number = 0;
   @State exceptions: CourseException[] = [];
   @State dbEvents: Event[] = [];
-  private fabController: HdsTabsController = new HdsTabsController();
+  @State private markerRevision: number = 0;
+  @State private fabOnLeft: boolean = false;
+  private handedness: HandednessState | null = null;
   private weekdays: string[] = ['一', '二', '三', '四', '五', '六', '日'];
   private weekdayShort: string[] = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+  private agendaIndex: AgendaIndex | null = null;
+  private agendaIndexRevision: number = -1;
+  private agendaIndexSemester: Semester | null = null;
+  private agendaIndexCourses: Course[] | null = null;
+  private agendaIndexExceptions: CourseException[] | null = null;
+  private agendaIndexEvents: Event[] | null = null;
+  private selectedAgendaIndex: AgendaIndex | null = null;
+  private selectedAgendaTime: number = 0;
+  private selectedAgendaItems: AgendaItem[] = [];
+  private loadToken: number = 0;
 
   aboutToAppear(): void {
+    if (this.handedness === null) {
+      this.handedness = new HandednessState((left: boolean) => {
+        this.setFabLeft(left);
+      });
+    }
+    this.syncHandedness();
     this.load();
+  }
+
+  aboutToDisappear(): void {
+    if (this.handedness !== null) {
+      this.handedness.dispose();
+      this.handedness = null;
+    }
+    this.fabOnLeft = false;
   }
 
   onRevisionChange(): void {
     this.load();
   }
 
+  syncHandedness(): void {
+    const state: HandednessState | null = this.handedness;
+    if (state === null) {
+      return;
+    }
+    state.setActive(this.handednessEnabled && this.visible);
+  }
+
+  private isFabLeft(): boolean {
+    return this.handednessEnabled && this.fabOnLeft;
+  }
+
+  private setFabLeft(left: boolean): void {
+    const next: boolean = this.handednessEnabled ? left : false;
+    if (this.fabOnLeft === next) {
+      return;
+    }
+    try {
+      this.getUIContext().animateTo({ duration: 220, curve: Curve.EaseInOut }, () => {
+        this.fabOnLeft = next;
+      });
+    } catch (error) {
+      this.fabOnLeft = next;
+    }
+  }
+
   private context(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
 
+  private invalidateAgendaIndex(): void {
+    this.agendaIndex = null;
+    this.agendaIndexRevision = -1;
+    this.agendaIndexSemester = null;
+    this.agendaIndexCourses = null;
+    this.agendaIndexExceptions = null;
+    this.agendaIndexEvents = null;
+    this.selectedAgendaIndex = null;
+    this.selectedAgendaTime = 0;
+    this.selectedAgendaItems = [];
+  }
+
+  private currentAgendaIndex(): AgendaIndex | null {
+    if (this.semester === null) {
+      return null;
+    }
+    if (this.agendaIndex === null ||
+      this.agendaIndexRevision !== this.revision ||
+      this.agendaIndexSemester !== this.semester ||
+      this.agendaIndexCourses !== this.courses ||
+      this.agendaIndexExceptions !== this.exceptions ||
+      this.agendaIndexEvents !== this.dbEvents) {
+      this.agendaIndex = new AgendaIndex(this.courses, this.exceptions, this.dbEvents, this.semester);
+      this.agendaIndexRevision = this.revision;
+      this.agendaIndexSemester = this.semester;
+      this.agendaIndexCourses = this.courses;
+      this.agendaIndexExceptions = this.exceptions;
+      this.agendaIndexEvents = this.dbEvents;
+    }
+    return this.agendaIndex;
+  }
+
+  private applySnapshot(semester: Semester | null, courses: Course[],
+    exceptions: CourseException[], events: Event[]): void {
+    this.semester = semester;
+    this.courses = courses;
+    this.exceptions = exceptions;
+    this.dbEvents = events;
+    this.markerRevision += 1;
+    this.invalidateAgendaIndex();
+  }
+
   private async load(): Promise<void> {
+    const token: number = (this.loadToken || 0) + 1;
+    this.loadToken = token;
     try {
-      const semester: Semester | null = await TimetableRepository.getCurrentSemester(this.context());
-      this.semester = semester;
-      if (semester === null) {
-        this.courses = [];
-        this.exceptions = [];
-        this.dbEvents = [];
+      const context: common.UIAbilityContext = this.context();
+      const semester: Semester | null =
+        await TimetableRepository.getCurrentSemester(context);
+      if (token !== this.loadToken) {
         return;
       }
-      this.courses = await TimetableRepository.listCourses(this.context(), semester.id);
-      this.exceptions = await TimetableRepository.listExceptions(this.context(), semester.id);
-      this.dbEvents = await TimetableRepository.listEvents(this.context(), semester.id);
+      let courses: Course[] = [];
+      let exceptions: CourseException[] = [];
+      let events: Event[] = [];
+      if (semester !== null) {
+        courses = await TimetableRepository.listCourses(context, semester.id);
+        if (token !== this.loadToken) {
+          return;
+        }
+        exceptions = await TimetableRepository.listExceptions(context, semester.id);
+        if (token !== this.loadToken) {
+          return;
+        }
+        events = await TimetableRepository.listEvents(context, semester.id);
+      }
+      if (token !== this.loadToken) {
+        return;
+      }
+      this.applySnapshot(semester, courses, exceptions, events);
     } catch (error) {
-      this.courses = [];
-      this.exceptions = [];
+      if (token !== this.loadToken) {
+        return;
+      }
+      this.applySnapshot(null, [], [], []);
     }
   }
 
@@ -178,23 +287,28 @@ export struct CalendarPage {
     this.updateWeekHighlight(this.mode === 'week' && sameWeek);
   }
 
+  private selectMode(index: number): void {
+    const next: string = index === 1 ? 'week' : 'month';
+    if (this.mode === next) {
+      return;
+    }
+    this.mode = next;
+    if (this.mode === 'week') {
+      this.updateWeekHighlight(false);
+    }
+  }
+
   private selectedDateLabel(): string {
     const date: Date = this.selectedDate();
     return `${date.getUTCMonth() + 1}月${date.getUTCDate()}日 ${this.weekdayShort[(date.getUTCDay() + 6) % 7]}`;
   }
 
   private coursesForDate(date: Date): ExpandedCourse[] {
-    if (this.semester === null) {
+    const index: AgendaIndex | null = this.currentAgendaIndex();
+    if (index === null) {
       return [];
     }
-    const week: number = weekOf(this.semester.startDate, date);
-    if (week < 1 || week > this.semester.totalWeeks) {
-      return [];
-    }
-    const weekday: number = (date.getUTCDay() + 6) % 7 + 1;
-    const expanded: ExpandedCourse[] = expandWeek(this.courses, this.exceptions, week);
-    const dayCourses: ExpandedCourse[] =
-      expanded.filter((course: ExpandedCourse) => course.weekday === weekday);
+    const dayCourses: ExpandedCourse[] = index.coursesForDate(date);
     dayCourses.sort((a: ExpandedCourse, b: ExpandedCourse) => a.startPeriod - b.startPeriod);
     return dayCourses;
   }
@@ -204,21 +318,6 @@ export struct CalendarPage {
       return 0;
     }
     return weekOf(this.semester.startDate, this.selectedDate());
-  }
-
-  private events(): ExpandedCourse[] {
-    return this.coursesForDate(this.selectedDate());
-  }
-
-  private examsForDate(date: Date): Event[] {
-    const start: number = date.getTime();
-    const end: number = start + 86400000;
-    return this.dbEvents.filter((event: Event) =>
-      event.startTime >= start && event.startTime < end);
-  }
-
-  private selectedExams(): Event[] {
-    return this.examsForDate(this.selectedDate());
   }
 
   /** Agenda 用内容指纹做 key，避免改课地点/教师后日程列表仍显示旧值。 */
@@ -232,10 +331,18 @@ export struct CalendarPage {
   }
 
   private agenda(): AgendaItem[] {
-    if (this.semester === null) {
+    const index: AgendaIndex | null = this.currentAgendaIndex();
+    if (index === null) {
       return [];
     }
-    return agendaForDate(this.courses, this.exceptions, this.dbEvents, this.semester, this.selectedDate());
+    const date: Date = this.selectedDate();
+    const time: number = date.getTime();
+    if (this.selectedAgendaIndex !== index || this.selectedAgendaTime !== time) {
+      this.selectedAgendaItems = index.forCalendarDate(date);
+      this.selectedAgendaIndex = index;
+      this.selectedAgendaTime = time;
+    }
+    return this.selectedAgendaItems;
   }
 
   private eventTime(event: Event): string {
@@ -255,12 +362,13 @@ export struct CalendarPage {
   }
 
   private hasCoursesOn(date: Date): boolean {
-    return this.coursesForDate(date).length > 0;
+    const index: AgendaIndex | null = this.currentAgendaIndex();
+    return index !== null && index.coursesForDate(date).length > 0;
   }
 
   private hasExamOn(date: Date): boolean {
-    const key: string = isoDate(date);
-    return this.dbEvents.some((event: Event) => isoDate(new Date(event.startTime)) === key);
+    const index: AgendaIndex | null = this.currentAgendaIndex();
+    return index !== null && index.eventsForDate(date).length > 0;
   }
 
   private previous(): void {
@@ -352,25 +460,6 @@ export struct CalendarPage {
       return '';
     }
     return DEFAULT_PERIOD_TIMES[index][0];
-  }
-
-  @Builder
-  modeButton(label: ResourceStr, value: string) {
-    Text(label)
-      .fontSize(AppTheme.FONT_CAPTION)
-      .fontColor(this.mode === value ? AppTheme.TEXT_PRIMARY : AppTheme.TEXT_SECONDARY)
-      .fontWeight(this.mode === value ? FontWeight.Medium : FontWeight.Normal)
-      .height(32)
-      .padding({ left: 16, right: 16 })
-      .backgroundColor(this.mode === value ? AppTheme.BG : Color.Transparent)
-      .borderRadius(16)
-      .textAlign(TextAlign.Center)
-      .onClick(() => {
-        this.mode = value;
-        if (value === 'week') {
-          this.updateWeekHighlight(false);
-        }
-      })
   }
 
   @Builder
@@ -497,57 +586,6 @@ export struct CalendarPage {
         this.nav.onAddEvent(this.semester.id, isoDate(this.selectedDate()), event.id);
       }
     })
-  }
-
-  private fabMaterial(): uiMaterial.Material | undefined {
-    if (!this.immersiveEnabled) {
-      return undefined;
-    }
-    try {
-      if (!uiMaterial.isImmersiveMaterialSupported()) {
-        return undefined;
-      }
-      return new uiMaterial.ImmersiveMaterial({
-        style: uiMaterial.ImmersiveStyle.REGULAR,
-        applyShadow: true,
-        interactive: true,
-        lightEffect: { color: ThemeColor.alpha(this.brandColor, 0.28) }
-      });
-    } catch (error) {
-      return undefined;
-    }
-  }
-
-  @Builder
-  fabButton() {
-    Stack() {
-      Toggle({ type: ToggleType.Button, isOn: false })
-        .width(56)
-        .height(56)
-        .borderRadius(28)
-        .clip(true)
-        .backgroundColor(Color.Transparent)
-        .selectedColor(Color.Transparent)
-        .systemMaterial(this.fabMaterial())
-        .hitTestBehavior(HitTestMode.None)
-
-      SymbolGlyph($r('sys.symbol.plus'))
-        .fontSize(24)
-        .fontColor([this.brandTextColor])
-        .hitTestBehavior(HitTestMode.None)
-    }
-    .width(56)
-    .height(56)
-    .borderRadius(28)
-    .backgroundColor(this.fabMaterial() === undefined ? AppTheme.FAB_BG : Color.Transparent)
-    .border({
-      width: this.fabMaterial() === undefined ? 0.5 : 0,
-      color: '#80FFFFFF'
-    })
-    .shadow(this.fabMaterial() === undefined
-      ? { radius: 18, color: '#24000000', offsetY: 6 }
-      : { radius: 0, color: Color.Transparent, offsetY: 0 })
-    .align(Alignment.Center)
   }
 
   @Builder
@@ -680,31 +718,37 @@ export struct CalendarPage {
                 .fontSize(AppTheme.FONT_DISPLAY)
                 .fontWeight(FontWeight.Bold)
                 .fontColor(AppTheme.TEXT_PRIMARY)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
             .alignItems(HorizontalAlign.Start)
             .layoutWeight(1)
 
             Row({ space: 8 }) {
               if (!this.isTodayDate(this.selectedDate())) {
-                Text('今')
-                  .fontSize(AppTheme.FONT_CAPTION)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(this.brandTextColor)
-                  .width(32)
-                  .height(32)
-                  .textAlign(TextAlign.Center)
-                  .backgroundColor(AppTheme.CARD_BG)
-                  .borderRadius(16)
-                  .onClick(() => this.goToday())
+                Button({ type: ButtonType.Circle }) {
+                  Text('今')
+                    .fontSize(AppTheme.FONT_CAPTION)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(this.brandTextColor)
+                    .hitTestBehavior(HitTestMode.None)
+                }
+                .width(40)
+                .height(40)
+                .padding(0)
+                .backgroundColor(AppTheme.CARD_BG)
+                .accessibilityText('回到今天')
+                .onClick(() => this.goToday())
               }
 
-              Row({ space: 2 }) {
-                this.modeButton($r('app.string.calendar_month'), 'month')
-                this.modeButton($r('app.string.calendar_week'), 'week')
-              }
-              .padding(3)
-              .backgroundColor(AppTheme.CARD_BG)
-              .borderRadius(19)
+              CalendarViewCapsule({
+                selectedIndex: this.mode === 'week' ? 1 : 0,
+                brandColor: this.brandColor,
+                onBrandColor: this.onBrandColor,
+                onSelect: (index: number) => {
+                  this.selectMode(index);
+                }
+              })
             }
           }
           .width('100%')
@@ -712,6 +756,7 @@ export struct CalendarPage {
           Row() {
             RoundIconButton({
               icon: $r('sys.symbol.chevron_left'),
+              label: this.mode === 'week' ? '上一周' : '上一月',
               onTap: () => this.previous()
             })
             Blank()
@@ -724,6 +769,7 @@ export struct CalendarPage {
             Blank()
             RoundIconButton({
               icon: $r('sys.symbol.chevron_right'),
+              label: this.mode === 'week' ? '下一周' : '下一月',
               onTap: () => this.next()
             })
           }
@@ -747,11 +793,11 @@ export struct CalendarPage {
                   ForEach(week, (cell: CalendarCell, dayIndex: number) => {
                     this.dayCell(cell)
                   }, (cell: CalendarCell, dayIndex: number) =>
-                    `${this.monthLabel()}-${weekIndex}-${dayIndex}-${this.courses.length}-${this.dbEvents.length}-${isoDate(this.selectedDate())}`)
+                    `${this.monthLabel()}-${weekIndex}-${dayIndex}-${this.markerRevision}-${isoDate(this.selectedDate())}`)
                 }
                 .width('100%')
               }, (week: CalendarCell[], weekIndex: number) =>
-                `${this.monthLabel()}-week-${weekIndex}-${this.courses.length}-${this.dbEvents.length}`)
+                `${this.monthLabel()}-week-${weekIndex}-${this.markerRevision}`)
             }
             .width('100%')
             .padding({ left: AppTheme.SPACE_SM, right: AppTheme.SPACE_SM, top: AppTheme.SPACE_SM, bottom: AppTheme.SPACE_SM })
@@ -807,7 +853,7 @@ export struct CalendarPage {
                       this.selectDate(this.weekDay(index));
                     })
                   }, (day: string, index: number) =>
-                    `${this.selectedDate().getTime()}-weekday-${index}-${this.dbEvents.length}`)
+                    `${this.selectedDate().getTime()}-weekday-${index}-${this.markerRevision}`)
                 }
                 .width('100%')
                 .height(54)
@@ -877,29 +923,21 @@ export struct CalendarPage {
       .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
       .scrollBar(BarState.Off)
 
-      HdsTabs({ controller: this.fabController }) {
-        TabContent().tabBar(this.fabButton())
+      Row() {
+        RoundIconButton({
+          icon: $r('sys.symbol.plus'),
+          label: '添加课程或日程',
+          accent: true,
+          floating: true,
+          onTap: () => this.addCourse()
+        })
       }
-      .barWidth(56)
-      .barHeight(56)
-      .barPosition(BarPosition.End)
-      .barFloatingStyle({
-        barSideMargin: 8,
-        barBottomMargin: 12,
-        adaptToHandedness: this.handednessEnabled,
-        systemMaterialEffect: {
-          materialType: ImmersiveMaterial.type(),
-          materialLevel: ImmersiveMaterial.level()
-        }
-      })
-      .onTabBarClick(() => {
-        this.addCourse();
-      })
-      .width(80)
-      .height(80)
-      .margin({ right: 16, bottom: 92 })
-      .divider({ mode: DividerMode.NONE })
-      .clip(false)
+      .width('100%')
+      .height(56)
+      .padding({ left: 16, right: 16 })
+      .justifyContent(this.isFabLeft() ? FlexAlign.Start : FlexAlign.End)
+      .margin({ bottom: 92 })
+      .hitTestBehavior(HitTestMode.Transparent)
     }
     .width('100%')
     .height('100%')
