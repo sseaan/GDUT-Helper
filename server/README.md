@@ -291,28 +291,39 @@ journalctl -u dotd -f
 
 ### 无 sudo 的用户级部署
 
-如果机器上已经开了 `loginctl enable-linger $USER`，可以用用户级 systemd，全程不需要 sudo：
+如果机器上已经开了 `loginctl enable-linger $USER`，可以用用户级 systemd，全程不需要 sudo。以下是首次部署步骤；升级时保留现有配置、凭据和状态。
+
+在本机仓库的 `server/` 目录执行，将 `pi@raspberry` 换成树莓派的实际 SSH 地址：
 
 ```bash
 make build-arm64
 ssh pi@raspberry 'mkdir -p ~/gdutdot'
-scp bin/dotd-linux-arm64 pi:~/gdutdot/dotd
-# 远端（确保 ~/gdutdot/config.yaml 与 holidays.yaml 已就位）
-mkdir -p ~/gdutdot/{state,secrets} ~/.config/systemd/user
-chmod 700 ~/gdutdot/secrets ~/gdutdot/state
-cp config.example.yaml ~/gdutdot/config.yaml
-cp holidays.yaml ~/gdutdot/holidays.yaml
-cp deploy/dotd.user.service ~/.config/systemd/user/dotd.service
-printf '%s' "$(openssl rand -hex 32)" > ~/gdutdot/secrets/upload.token
-printf '%s' 'Dot 密钥' > ~/gdutdot/secrets/dot.key
-chmod 600 ~/gdutdot/secrets/*
-chmod 700 ~/gdutdot/secrets
-# 在 ~/gdutdot/config.yaml 配置 upload.token_file: "./secrets/upload.token"
-# 和 dot.api_key_file: "./secrets/dot.key"
-~/gdutdot/dotd -config ~/gdutdot/config.yaml check
-systemctl --user daemon-reload
-systemctl --user enable --now dotd
-systemctl --user status dotd
+scp bin/dotd-linux-arm64 pi@raspberry:~/gdutdot/dotd
+scp config.example.yaml holidays.yaml deploy/dotd.user.service pi@raspberry:~/gdutdot/
+ssh pi@raspberry
+```
+
+接下来在树莓派上执行，不需要在树莓派上克隆仓库：
+
+```bash
+cd ~/gdutdot
+mkdir -p state secrets ~/.config/systemd/user
+chmod 700 state secrets
+install -m 600 config.example.yaml config.yaml
+install -m 644 dotd.user.service ~/.config/systemd/user/dotd.service
+(umask 077; openssl rand -hex 32 > secrets/upload.token)
+install -m 600 /dev/null secrets/dot.key
+editor secrets/dot.key   # 填入 Dot App 的 API 密钥
+editor config.yaml      # 填入 dot.device_id，保留模板中的相对凭据路径
+```
+
+配置完成后先检查，确认通过再启动服务：
+
+```bash
+~/gdutdot/dotd -config ~/gdutdot/config.yaml check &&
+  systemctl --user daemon-reload &&
+  systemctl --user enable --now dotd &&
+  systemctl --user status dotd
 ```
 
 配置里的 `upload.token_file` / `dot.api_key_file` 用绝对路径（或用相对配置文件目录的 `./secrets/...`）。
