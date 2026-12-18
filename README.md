@@ -10,7 +10,7 @@
 
 [![HarmonyOS NEXT](https://img.shields.io/badge/HarmonyOS-NEXT-0A59F7?logo=harmonyos&logoColor=white)](https://developer.huawei.com/consumer/cn/harmonyos/)
 [![API](https://img.shields.io/badge/API-26%2B-2FB89A)](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/)
-[![Version](https://img.shields.io/badge/version-1.2.2-black)](https://github.com/sseaan/GDUT-Helper/releases)
+[![Version](https://img.shields.io/badge/version-1.2.3-black)](https://github.com/sseaan/GDUT-Helper/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 [![Build unsigned HAP](https://github.com/sseaan/GDUT-Helper/actions/workflows/build-unsigned.yml/badge.svg)](https://github.com/sseaan/GDUT-Helper/actions/workflows/build-unsigned.yml)
 
@@ -29,7 +29,7 @@
 - 内置图书馆 OPAC，可查看当前借阅和可借额度，并按书名/作者/索书号/ISBN 检索馆藏；
 - 核心功能不依赖自建服务端，账号密码只保存在系统安全存储；可选外部推送需自建 `server/`。
 
-> 当前版本：`1.2.2`<br>
+> 当前版本：`1.2.3`<br>
 > 最低兼容：API 26（HarmonyOS SDK 26.0.0）<br>
 > 开发/测试环境：API 26 / Mate 80 Pro Max 模拟器 / SGT-AL10
 
@@ -41,6 +41,9 @@
 | **课表** | 周课表、单周停课/调课、手动课程、考试/日程、课程详情 |
 | **日历** | 月视图 / 周视图、平面年月滚轮选择、课程与考试标记、日期高亮移动、新建课程/日程 |
 | **校园** | 校园新闻、成绩/GPA、体测、空教室、更多服务（校园数据、图书馆 OPAC 与馆藏检索、选课助手、电费查询 Beta） |
+| **第二课堂** | CAS 独立令牌、概览与模块进度、学时明细、我的活动、活动广场筛选与分页、活动详情、加入本地日程 |
+| **教师评价** | 名单分组、问卷与精确计分、快捷填充、单门/批量确认提交、未评教成绩联动 |
+| **勤工俭学** | 本地手动排班、月度工时与薪酬统计、请假与撤销、导入排班、手工核对清单；云端报送默认不可用 |
 | **我的** | 姓名/头像、扫码入口、主题模式、三套主题色、沉浸光感强度、本地通知、数据备份、外部推送（默认关闭） |
 
 其他能力：
@@ -51,6 +54,11 @@
 - 系统日历同步：标题为课程/日程名，备注为 `地点 · 教师 · GDUT Helper`；
 - 本地通知：同步完成等即时提醒，不依赖代理提醒能力；
 - 选课助手：课程搜索、节次详情、本地课表冲突预检、抢课队列、定时提交与运行日志；
+- 第二课堂：复用统一认证账号换取独立内存令牌，查询概览、五模块学期进度、学时明细、活动广场与活动详情；可将活动加入本地日程；报名请求体未核实，默认禁用且不发送写请求；
+- 教师评价：读取名单与问卷，支持三档快捷填充、精确十进制评分、单门/批量二次确认提交；写入不自动重试，结果不确定时提示到官方核对；
+- 勤工俭学与排班导入：本地维护手动排班、请假撤销、月度统计与手工核对清单；支持粘贴 CSV/TSV 或选择 CSV/TSV/XLSX 课表并预览冲突、单事务导入为手动课程；
+- 成绩单直查：成绩页优先查询教务，失败、无成绩或单科成绩缺失时自动经办事大厅动态读取成绩单补齐；同一缺失状态去重，仅在右上角手动刷新时重新尝试，页面无手动直查入口；
+- 统一登录恢复：教务、教评、二课、图书馆、门户与空教室在会话失效时最多自动恢复一次，写操作不自动重放；今日页在已有课表但当天无课时显示“今天没有课程”；
 - 数据迁移：JSON 备份/恢复、ICS 导出、ICS/XLSX 导入；
 - 日历镜像：把课表单向同步到自建 CalDAV（Radicale / Nextcloud），增量推送、可清空远端；
 - 电费查询（Beta）：宿舍电表余额与月账单，接口由电表服务商提供，默认关闭并需确认免责声明；
