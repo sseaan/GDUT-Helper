@@ -175,7 +175,6 @@ jxfw:<term>:<kcrwdm>-<weekday>-<start>-<end>
 - `CalendarPage` 快照更新时递增 `markerRevision` 并使 `AgendaIndex`/选中日缓存失效，月/周视图 `ForEach` key
   含 `markerRevision`（及月份/日期/选中日），加载、同条数更新、换日后红点与选中日列表保持同步；
 - Agenda 统一课程、考试、日程。
-- 验收截图：[`docs/PHASE5_CALENDAR.jpg`](docs/PHASE5_CALENDAR.jpg)（左月视图、右周视图，合成数据）。
 
 ### 5.3 成绩、体测、空教室
 
