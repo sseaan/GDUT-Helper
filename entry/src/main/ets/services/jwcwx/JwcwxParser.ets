@@ -98,6 +98,9 @@ function parseType(raw: string): OccupancyType {
 }
 
 function errorMessage(code: number, message: string): JwcwxError {
+  if (code === -403 && message.includes('请先登录')) {
+    return new JwcwxError('教室查询会话已失效，请重新登录教务', JwcwxErrorKind.SESSION);
+  }
   return new JwcwxError(`教室查询失败（${code}${message.length > 0 ? ' ' + message : ''}）`,
     JwcwxErrorKind.PROTOCOL);
 }

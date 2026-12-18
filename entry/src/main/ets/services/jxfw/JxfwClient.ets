@@ -2,7 +2,8 @@ import { http } from '@kit.NetworkKit';
 import { JxfwError, JxfwErrorKind } from './JxfwModels';
 import { JxfwSession } from './JxfwSession';
 import { JxfwParser } from './JxfwParser';
-import { CasLoginService } from './CasLoginService';
+import { recoverJxfwSession } from './JxfwRecovery';
+import { headerText, isCasRedirect } from './AuthResponse';
 import { JxfwExam, JxfwLesson, JxfwWeek } from './JxfwModels';
 
 const JXFW_BASE: string = 'https://jxfw.gdut.edu.cn';
@@ -14,12 +15,25 @@ export class JxfwClient {
     url: string,
     body: string = '',
     referer: string = '',
-    includeSession: boolean = true,
-    allowRetry: boolean = true,
-    validateSession: boolean = true
+    readOnly: boolean = true,
+    allowLogin: boolean = true
   ): Promise<string> {
+    const epoch: number = JxfwSession.epoch();
+    const cookie: string = JxfwSession.getCookie();
+    if (cookie.length === 0) {
+      if (allowLogin && readOnly && await recoverJxfwSession(epoch, cookie, true)) {
+        return this.request(method, url, body, referer, readOnly, false);
+      }
+      throw new JxfwError('教务会话已失效，请重新登录', JxfwErrorKind.SESSION);
+    }
     const client = http.createHttp();
+    let receivedHeaders: Object | null = null;
     try {
+      if (typeof client.on === 'function') {
+        client.on('headersReceive', (headers: Object) => {
+          receivedHeaders = headers;
+        });
+      }
       const headers: Record<string, string> = {
         'User-Agent': USER_AGENT,
         'Accept-Language': 'zh-CN,zh;q=0.9',
@@ -32,35 +46,52 @@ export class JxfwClient {
         headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8';
         headers['X-Requested-With'] = 'XMLHttpRequest';
       }
-      if (includeSession && JxfwSession.getCookie().length > 0) {
-        headers['Cookie'] = JxfwSession.getCookie();
-      }
-      const response = await client.request(url, {
-        method: method,
-        header: headers,
-        connectTimeout: 15000,
-        readTimeout: 25000,
-        expectDataType: http.HttpDataType.STRING,
-        extraData: body.length > 0 ? body : undefined
-      });
-      const text: string = typeof response.result === 'string' ? response.result : '';
-      if (response.responseCode < 200 || response.responseCode >= 400) {
-        throw new JxfwError(`HTTP ${response.responseCode}`, JxfwErrorKind.NETWORK);
-      }
-      if (includeSession && validateSession) {
-        try {
-          this.ensureSession(text);
-        } catch (error) {
-          if (allowRetry && error instanceof JxfwError &&
-            error.kind === JxfwErrorKind.SESSION &&
-            await CasLoginService.autoLogin()) {
-            return this.request(method, url, body, referer, includeSession, false, validateSession);
-          }
-          if (error instanceof JxfwError) {
-            throw error;
-          }
-          throw new JxfwError('教务会话失效', JxfwErrorKind.SESSION);
+      headers['Cookie'] = cookie;
+      let responseCode: number = 0;
+      let text: string = '';
+      let responseHeaders: Object | null = null;
+      try {
+        const response = await client.request(url, {
+          method: method,
+          header: headers,
+          connectTimeout: 15000,
+          readTimeout: 25000,
+          expectDataType: http.HttpDataType.STRING,
+          maxRedirects: 0,
+          usingCache: false,
+          extraData: body.length > 0 ? body : undefined
+        });
+        responseCode = response.responseCode;
+        text = typeof response.result === 'string' ? response.result : '';
+        responseHeaders = response.header;
+      } catch (requestError) {
+        const redirectLocation: string = headerText(receivedHeaders, 'location');
+        if (redirectLocation.length > 0) {
+          responseCode = 302;
+          responseHeaders = receivedHeaders;
+        } else {
+          throw new JxfwError('无法连接教务系统，请检查网络', JxfwErrorKind.NETWORK);
         }
+      }
+      const location: string = headerText(responseHeaders, 'location') || headerText(receivedHeaders, 'location');
+      const isLoginRedirect: boolean = responseCode >= 300 && responseCode < 400 && isCasRedirect(location);
+      if (epoch !== JxfwSession.epoch()) {
+        throw new JxfwError('登录账号已变化，请重新操作', JxfwErrorKind.SESSION);
+      }
+      const success: boolean = responseCode >= 200 && responseCode < 300;
+      // The ordinary login HTML also contains a hidden SMS input. Only treat
+      // it as a challenge if the response is not a full sign-in page.
+      if (responseCode === 401 || isLoginRedirect || (success && JxfwClient.isSessionPage(text))) {
+        if (await recoverJxfwSession(epoch, cookie, allowLogin) && readOnly) {
+          return this.request(method, url, body, referer, readOnly, false);
+        }
+        throw new JxfwError('教务会话已失效，请重新登录', JxfwErrorKind.SESSION);
+      }
+      if (!success) {
+        throw new JxfwError(`HTTP ${responseCode}`, JxfwErrorKind.NETWORK);
+      }
+      if (text.includes('请输入短信验证码')) {
+        throw new JxfwError('教务系统要求短信验证，请先完成验证', JxfwErrorKind.SMS);
       }
       return text;
     } catch (error) {
@@ -73,16 +104,10 @@ export class JxfwClient {
     }
   }
 
-  private ensureSession(text: string): void {
-    const trimmed: string = text.trimStart();
-    if (text.includes('使用统一认证中心登录') || text.includes('请输入学号或工号') ||
-      ((trimmed.startsWith('<!DOCTYPE') || trimmed.startsWith('<html')) &&
-        !text.includes('var kbxx') && !text.includes('教学管理系统'))) {
-      throw new JxfwError('教务会话已失效，请重新登录', JxfwErrorKind.SESSION);
-    }
-    if (text.includes('请输入短信验证码')) {
-      throw new JxfwError('教务系统要求短信验证，请先完成验证', JxfwErrorKind.SMS);
-    }
+  private static isSessionPage(text: string): boolean {
+    return text.includes('使用统一认证中心登录') || text.includes('请输入学号或工号') ||
+      text.includes('pwdEncryptSalt') || text.includes('统一身份认证平台') ||
+      /(?:location(?:\.href)?\s*=|action\s*=)\s*['"](?:https:\/\/authserver\.gdut\.edu\.cn)?\/authserver\/login\b/i.test(text);
   }
 
   async fetchAllKb(term: string): Promise<string> {
@@ -100,7 +125,7 @@ export class JxfwClient {
   /** Loads an authenticated jxfw HTML page without treating normal pages as session loss. */
   private async fetchPage(path: string): Promise<string> {
     return this.request(http.RequestMethod.GET, `${JXFW_BASE}${path}`, '',
-      `${JXFW_BASE}/default!index.action`, true, true, false);
+      `${JXFW_BASE}/default!index.action`);
   }
 
   /**
@@ -120,6 +145,10 @@ export class JxfwClient {
           return name;
         }
       } catch (error) {
+        if (error instanceof JxfwError && (error.kind === JxfwErrorKind.SESSION ||
+          error.kind === JxfwErrorKind.SMS || error.kind === JxfwErrorKind.CAPTCHA)) {
+          return '';
+        }
         // Try the next page; name discovery must never block login or sync.
       }
     }
@@ -168,7 +197,7 @@ export class JxfwClient {
     const body: string =
       `kcrwdm=${encodeURIComponent(kcrwdm)}&kcmc=${encodeURIComponent(kcmc)}`;
     return this.request(http.RequestMethod.POST, `${JXFW_BASE}/xsxklist!getAdd.action`,
-      body, `${JXFW_BASE}/xsxklist!xsmhxsxk.action`);
+      body, `${JXFW_BASE}/xsxklist!xsmhxsxk.action`, false);
   }
 
   async fetchAllLessons(term: string): Promise<JxfwLesson[]> {

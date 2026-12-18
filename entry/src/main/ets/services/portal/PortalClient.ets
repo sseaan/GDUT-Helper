@@ -2,6 +2,8 @@ import { http } from '@kit.NetworkKit';
 import { CasLoginService } from '../jxfw/CasLoginService';
 import { CredentialsStore, SavedCredentials } from '../jxfw/CredentialsStore';
 import { JxfwError, JxfwErrorKind } from '../jxfw/JxfwModels';
+import { JxfwSession } from '../jxfw/JxfwSession';
+import { headerText, isExplicitLoginPage, isTrustedPortalAuthRedirect } from '../jxfw/AuthResponse';
 import { PortalSession } from './PortalSession';
 import {
   PortalError,
@@ -99,6 +101,7 @@ function mapNews(raw: NewsItemRaw): PortalNewsItem {
  */
 export class PortalClient {
   private static loginRunning: Promise<void> | null = null;
+  private static loginAttempts: number = 0;
   private static articleImageCache: Map<string, string> = new Map();
 
   static async ensureLoggedIn(force: boolean = false): Promise<void> {
@@ -108,30 +111,56 @@ export class PortalClient {
     if (PortalClient.loginRunning !== null) {
       return PortalClient.loginRunning;
     }
-    PortalClient.loginRunning = PortalClient.performLogin();
+    PortalClient.loginAttempts++;
+    const task: Promise<void> = PortalClient.performLogin();
+    PortalClient.loginRunning = task;
     try {
-      await PortalClient.loginRunning;
+      await task;
     } finally {
-      PortalClient.loginRunning = null;
+      if (PortalClient.loginRunning === task) {
+        PortalClient.loginRunning = null;
+      }
+    }
+  }
+
+  private static clearIfCookie(cookie: string): void {
+    if (cookie.length > 0 && PortalSession.getCookie() === cookie) {
+      PortalSession.clear();
     }
   }
 
   private static async performLogin(): Promise<void> {
+    const epoch: number = JxfwSession.epoch();
+    const before: string = PortalSession.getCookie();
     const saved: SavedCredentials | null = await CredentialsStore.load();
     if (saved === null) {
+      if (JxfwSession.epoch() === epoch) {
+        PortalClient.clearIfCookie(before);
+      }
       throw new PortalError('请先登录统一认证，再查看校园数据', PortalErrorKind.CREDENTIALS);
     }
     try {
       const cookie: string =
         await CasLoginService.loginForService(saved.username, saved.password, EHALL_SERVICE, 'WISCPSID');
+      if (JxfwSession.epoch() !== epoch) {
+        throw new PortalError('登录账号已变化，请重新操作', PortalErrorKind.SESSION);
+      }
       if (cookie.length === 0) {
         throw new PortalError('统一认证成功，但未取得门户会话', PortalErrorKind.SESSION);
       }
       const portalCookie: string = PortalClient.ehallCookieHeader(cookie);
       const warmCookie: string = await PortalClient.warmPortal(portalCookie);
-      PortalSession.setCookie(warmCookie);
+      if (JxfwSession.epoch() !== epoch) {
+        throw new PortalError('登录账号已变化，请重新操作', PortalErrorKind.SESSION);
+      }
+      const current: string = PortalSession.getCookie();
+      if (current === before || current.length === 0) {
+        PortalSession.setCookie(warmCookie);
+      }
     } catch (error) {
-      PortalSession.clear();
+      if (JxfwSession.epoch() === epoch) {
+        PortalClient.clearIfCookie(before);
+      }
       if (error instanceof PortalError) {
         throw error;
       }
@@ -152,9 +181,18 @@ export class PortalClient {
     method: string,
     param: Record<string, Object>,
     allowRetry: boolean = true,
-    extra: Record<string, Object> = {}
+    extra: Record<string, Object> = {},
+    expectedEpoch: number = -1
   ): Promise<Object> {
+    const requestEpoch: number = expectedEpoch >= 0 ? expectedEpoch : JxfwSession.epoch();
+    if (expectedEpoch >= 0 && JxfwSession.epoch() !== requestEpoch) {
+      throw new PortalError('登录账号已变化，请重新操作', PortalErrorKind.SESSION);
+    }
     await PortalClient.ensureLoggedIn();
+    if (JxfwSession.epoch() !== requestEpoch) {
+      throw new PortalError('登录账号已变化，请重新操作', PortalErrorKind.SESSION);
+    }
+    const requestCookie: string = PortalSession.getCookie();
     const body: Record<string, Object> = {};
     for (const key of Object.keys(extra)) {
       body[key] = extra[key];
@@ -164,8 +202,15 @@ export class PortalClient {
     body['method'] = method;
     body['param'] = param;
     body['n'] = `${Math.random()}`;
+    const loginAttemptsAtStart: number = PortalClient.loginAttempts;
     const client = http.createHttp();
+    let receivedHeaders: Object | null = null;
     try {
+      if (typeof client.on === 'function') {
+        client.on('headersReceive', (headers: Object) => {
+          receivedHeaders = headers;
+        });
+      }
       const headers: Record<string, string> = {
         'User-Agent': USER_AGENT,
         'Accept': 'application/json, text/plain, */*',
@@ -179,30 +224,66 @@ export class PortalClient {
         'sec-fetch-site': 'same-origin',
         'sec-fetch-mode': 'cors',
         'sec-fetch-dest': 'empty',
-        'Cookie': PortalSession.getCookie()
+        'Cookie': requestCookie
       };
-      const response = await client.request(`${EHALL_BASE}/execCardMethod/${cardWid}/${cardId}`, {
-        method: http.RequestMethod.POST,
-        header: headers,
-        connectTimeout: 15000,
-        readTimeout: 25000,
-        expectDataType: http.HttpDataType.STRING,
-        extraData: JSON.stringify(body)
-      });
-      const raw: string = typeof response.result === 'string' ? response.result : '';
-      if (response.responseCode < 200 || response.responseCode >= 400) {
-        if (response.responseCode === 401 || response.responseCode === 403) {
+      let responseCode: number = 0;
+      let responseHeaders: Object | null = null;
+      let raw: string = '';
+      try {
+        const response = await client.request(`${EHALL_BASE}/execCardMethod/${cardWid}/${cardId}`, {
+          method: http.RequestMethod.POST,
+          header: headers,
+          connectTimeout: 15000,
+          readTimeout: 25000,
+          expectDataType: http.HttpDataType.STRING,
+          maxRedirects: 0,
+          usingCache: false,
+          extraData: JSON.stringify(body)
+        });
+        responseCode = response.responseCode;
+        responseHeaders = response.header;
+        raw = typeof response.result === 'string' ? response.result : '';
+      } catch (requestError) {
+        const redirectLocation: string = headerText(receivedHeaders, 'location');
+        if (redirectLocation.length > 0) {
+          responseCode = 302;
+          responseHeaders = receivedHeaders;
+        } else {
+          throw new PortalError('无法连接融合门户，请检查网络', PortalErrorKind.NETWORK);
+        }
+      }
+      if (JxfwSession.epoch() !== requestEpoch) {
+        throw new PortalError('登录账号已变化，请重新操作', PortalErrorKind.SESSION);
+      }
+      let location: string = headerText(responseHeaders, 'location');
+      if (location.length === 0 && responseCode >= 300 && responseCode < 400) {
+        location = headerText(receivedHeaders, 'location');
+      }
+      if (responseCode >= 300 && responseCode < 400) {
+        if (location.length > 0 && isTrustedPortalAuthRedirect(location)) {
           throw new PortalError('门户会话已失效，请重新登录', PortalErrorKind.SESSION);
         }
-        throw new PortalError(`门户接口 HTTP ${response.responseCode}`, PortalErrorKind.NETWORK);
+        if (location.length > 0) {
+          throw new PortalError('门户接口返回了非可信跳转', PortalErrorKind.PROTOCOL);
+        }
+        throw new PortalError(`门户接口 HTTP ${responseCode}`, PortalErrorKind.NETWORK);
       }
-      if (PortalClient.looksLikeLoginPage(raw)) {
+      if (responseCode === 401) {
         throw new PortalError('门户会话已失效，请重新登录', PortalErrorKind.SESSION);
+      }
+      if (responseCode === 403) {
+        throw new PortalError('无权访问门户数据（HTTP 403）', PortalErrorKind.PROTOCOL);
+      }
+      if (responseCode < 200 || responseCode >= 400) {
+        throw new PortalError(`门户接口 HTTP ${responseCode}`, PortalErrorKind.NETWORK);
       }
       let envelope: PortalEnvelope;
       try {
         envelope = JSON.parse(raw) as PortalEnvelope;
       } catch (error) {
+        if (isExplicitLoginPage(raw)) {
+          throw new PortalError('门户会话已失效，请重新登录', PortalErrorKind.SESSION);
+        }
         throw new PortalError('门户接口返回了无法解析的数据', PortalErrorKind.PROTOCOL);
       }
       if (envelope.errcode !== '0') {
@@ -211,10 +292,17 @@ export class PortalClient {
       }
       return envelope.data === undefined || envelope.data === null ? new Object() : envelope.data;
     } catch (error) {
-      if (error instanceof PortalError && error.kind === PortalErrorKind.SESSION && allowRetry) {
-        PortalSession.clear();
-        await PortalClient.ensureLoggedIn(true);
-        return PortalClient.postCard(cardWid, cardId, method, param, false);
+      if (error instanceof PortalError && error.kind === PortalErrorKind.SESSION) {
+        if (JxfwSession.epoch() !== requestEpoch) {
+          throw error;
+        }
+        if (!allowRetry) {
+          PortalClient.clearIfCookie(requestCookie);
+          throw error;
+        }
+        return await PortalClient.recoverAndRetry(
+          error, cardWid, cardId, method, param, extra,
+          requestCookie, loginAttemptsAtStart, requestEpoch);
       }
       if (error instanceof PortalError) {
         throw error;
@@ -226,6 +314,46 @@ export class PortalClient {
     } finally {
       client.destroy();
     }
+  }
+
+  private static async recoverAndRetry(
+    sessionError: PortalError,
+    cardWid: string,
+    cardId: string,
+    method: string,
+    param: Record<string, Object>,
+    extra: Record<string, Object>,
+    requestCookie: string,
+    loginAttemptsAtStart: number,
+    requestEpoch: number
+  ): Promise<Object> {
+    if (JxfwSession.epoch() !== requestEpoch) {
+      throw new PortalError('登录账号已变化，请重新操作', PortalErrorKind.SESSION);
+    }
+    if (PortalClient.loginRunning !== null) {
+      await PortalClient.loginRunning;
+      if (JxfwSession.epoch() !== requestEpoch) {
+        throw new PortalError('登录账号已变化，请重新操作', PortalErrorKind.SESSION);
+      }
+      return PortalClient.postCard(
+        cardWid, cardId, method, param, false, extra, requestEpoch);
+    }
+    const current: string = PortalSession.getCookie();
+    if (current.length > 0 && current !== requestCookie) {
+      return PortalClient.postCard(
+        cardWid, cardId, method, param, false, extra, requestEpoch);
+    }
+    if (PortalClient.loginAttempts > loginAttemptsAtStart) {
+      PortalClient.clearIfCookie(requestCookie);
+      throw sessionError;
+    }
+    PortalClient.clearIfCookie(requestCookie);
+    await PortalClient.ensureLoggedIn(true);
+    if (JxfwSession.epoch() !== requestEpoch) {
+      throw new PortalError('登录账号已变化，请重新操作', PortalErrorKind.SESSION);
+    }
+    return PortalClient.postCard(
+      cardWid, cardId, method, param, false, extra, requestEpoch);
   }
 
   /**
@@ -264,6 +392,8 @@ export class PortalClient {
         },
         connectTimeout: 15000,
         readTimeout: 20000,
+        maxRedirects: 0,
+        usingCache: false,
         expectDataType: http.HttpDataType.STRING,
         extraData: '{}'
       });
@@ -290,6 +420,8 @@ export class PortalClient {
         },
         connectTimeout: 15000,
         readTimeout: 20000,
+        maxRedirects: 0,
+        usingCache: false,
         expectDataType: http.HttpDataType.STRING
       });
       const extra: string = typeof response.cookies === 'string' ? response.cookies : '';
@@ -367,12 +499,6 @@ export class PortalClient {
       }
     }
     return parts.join('; ');
-  }
-
-  private static looksLikeLoginPage(raw: string): boolean {
-    const value: string = raw.trimStart();
-    return value.startsWith('<!DOCTYPE') || value.startsWith('<html') ||
-      raw.includes('统一身份认证平台') || raw.includes('请输入学号');
   }
 
   /** Fetches an OAS article HTML and returns its first content image (lazy, cached). */

@@ -18,6 +18,8 @@ import { CredentialsStore, SavedCredentials } from '../../services/jxfw/Credenti
 import { JxfwError, JxfwErrorKind, SyncSummary } from '../../services/jxfw/JxfwModels';
 import { JxfwProfileService } from '../../services/jxfw/JxfwProfileService';
 import { PortalService } from '../../services/portal/PortalService';
+import { LibrarySession } from '../../services/library/LibrarySession';
+import { EgudutSession } from '../../services/taskcenter/EgudutSession';
 import { isValidTermCode, surroundingTermCodes, termLabel } from '../../services/jxfw/JxfwTerms';
 import { JxfwTermSelection, JxfwTermSelectionResult } from '../../services/jxfw/JxfwTermSelection';
 import { TimetableState } from '../../state/TimetableState';
@@ -242,13 +244,14 @@ export struct SyncPage {
     this.loggingIn = true;
     this.error = '';
     try {
-      await CasLoginService.login(account, this.password);
-      await CredentialsStore.save(account, this.password);
+      await CasLoginService.login(account, this.password, true);
       this.username = account;
       this.password = '';
       this.savedAccount = true;
       this.loggedIn = true;
       PortalService.clearSession();
+      LibrarySession.clear();
+      EgudutSession.clear();
       const name: string = await JxfwProfileService.refresh(this.context());
       if (name.length > 0) {
         this.studentName = name;
@@ -269,7 +272,7 @@ export struct SyncPage {
     if (JxfwSession.isLoggedIn()) {
       return true;
     }
-    const ok: boolean = await CasLoginService.autoLogin();
+    const ok: boolean = await CasLoginService.autoLogin(true);
     this.loggedIn = ok;
     if (!ok) {
       this.error = this.savedAccount ? '自动登录失败，请重新输入密码' : '请先登录教务系统';
@@ -394,9 +397,6 @@ export struct SyncPage {
   private handleError(error: Object): void {
     if (error instanceof JxfwError) {
       this.error = error.message;
-      if (error.kind === JxfwErrorKind.SESSION) {
-        JxfwSession.clear();
-      }
       if (error.kind === JxfwErrorKind.CREDENTIALS) {
         this.savedAccount = false;
       }
@@ -406,9 +406,13 @@ export struct SyncPage {
   }
 
   private async logout(): Promise<void> {
-    JxfwSession.clear();
-    PortalService.clearSession();
+    // Session watchers may start reads immediately. Remove saved credentials
+    // before notifying them so they cannot log the user straight back in.
     await CredentialsStore.clear();
+    PortalService.clearSession();
+    EgudutSession.clear();
+    JxfwSession.clear();
+    LibrarySession.clear();
     this.loggedIn = false;
     this.savedAccount = false;
     this.username = '';

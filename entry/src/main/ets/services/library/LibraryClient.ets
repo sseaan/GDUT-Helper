@@ -3,6 +3,8 @@ import { Identifiers } from '../../common/Identifiers';
 import { CasLoginService } from '../jxfw/CasLoginService';
 import { CredentialsStore, SavedCredentials } from '../jxfw/CredentialsStore';
 import { JxfwError, JxfwErrorKind } from '../jxfw/JxfwModels';
+import { JxfwSession } from '../jxfw/JxfwSession';
+import { headerText, isExplicitLoginPage, isTrustedLibraryAuthRedirect } from '../jxfw/AuthResponse';
 import { LibrarySession } from './LibrarySession';
 import {
   LibraryBook,
@@ -185,6 +187,7 @@ function mapHolding(raw: Record<string, Object>): LibraryHolding {
 /** Native client for the OPAC (图书馆) system, using the shared unified CAS account. */
 export class LibraryClient {
   private static loginRunning: Promise<void> | null = null;
+  private static loginAttempts: number = 0;
   private static searchCache: SearchCacheEntry[] = [];
 
   static async ensureLoggedIn(force: boolean = false): Promise<void> {
@@ -194,28 +197,54 @@ export class LibraryClient {
     if (LibraryClient.loginRunning !== null) {
       return LibraryClient.loginRunning;
     }
-    LibraryClient.loginRunning = LibraryClient.performLogin();
+    LibraryClient.loginAttempts++;
+    const task: Promise<void> = LibraryClient.performLogin();
+    LibraryClient.loginRunning = task;
     try {
-      await LibraryClient.loginRunning;
+      await task;
     } finally {
-      LibraryClient.loginRunning = null;
+      if (LibraryClient.loginRunning === task) {
+        LibraryClient.loginRunning = null;
+      }
+    }
+  }
+
+  private static clearIfCookie(cookie: string): void {
+    if (cookie.length > 0 && LibrarySession.getCookie() === cookie) {
+      LibrarySession.clear();
     }
   }
 
   private static async performLogin(): Promise<void> {
+    const epoch: number = JxfwSession.epoch();
+    const before: string = LibrarySession.getCookie();
     const saved: SavedCredentials | null = await CredentialsStore.load();
     if (saved === null) {
+      if (JxfwSession.epoch() === epoch) {
+        LibraryClient.clearIfCookie(before);
+      }
       throw new LibraryError('请先登录统一认证，再查看图书馆', LibraryErrorKind.CREDENTIALS);
     }
     try {
       const cookie: string = await CasLoginService.loginForService(
         saved.username, saved.password, OPAC_SERVICE, 'jwt', OPAC_INIT);
+      if (JxfwSession.epoch() !== epoch) {
+        throw new LibraryError('登录账号已变化，请重新操作', LibraryErrorKind.SESSION);
+      }
       if (cookie.indexOf('jwt=') < 0) {
         throw new LibraryError('统一认证成功，但未取得图书馆会话', LibraryErrorKind.SESSION);
       }
-      LibrarySession.setCookie(cookie);
+      if (JxfwSession.epoch() !== epoch) {
+        throw new LibraryError('登录账号已变化，请重新操作', LibraryErrorKind.SESSION);
+      }
+      const current: string = LibrarySession.getCookie();
+      if (current === before || current.length === 0) {
+        LibrarySession.setCookie(cookie);
+      }
     } catch (error) {
-      LibrarySession.clear();
+      if (JxfwSession.epoch() === epoch) {
+        LibraryClient.clearIfCookie(before);
+      }
       if (error instanceof LibraryError) {
         throw error;
       }
@@ -249,28 +278,81 @@ export class LibraryClient {
     method: http.RequestMethod,
     path: string,
     body: string = '',
-    allowRetry: boolean = true
+    allowRetry: boolean = true,
+    expectedEpoch: number = -1
   ): Promise<Object> {
+    const requestEpoch: number = expectedEpoch >= 0 ? expectedEpoch : JxfwSession.epoch();
+    if (expectedEpoch >= 0 && JxfwSession.epoch() !== requestEpoch) {
+      throw new LibraryError('登录账号已变化，请重新操作', LibraryErrorKind.SESSION);
+    }
     await LibraryClient.ensureLoggedIn();
+    if (JxfwSession.epoch() !== requestEpoch) {
+      throw new LibraryError('登录账号已变化，请重新操作', LibraryErrorKind.SESSION);
+    }
+    const requestCookie: string = LibrarySession.getCookie();
+    const requestHeaders: Record<string, string> = LibraryClient.headers();
+    const loginAttemptsAtStart: number = LibraryClient.loginAttempts;
     const client = http.createHttp();
+    let receivedHeaders: Object | null = null;
     try {
-      const response = await client.request(`${OPAC_BASE}${path}`, {
-        method: method,
-        header: LibraryClient.headers(),
-        connectTimeout: 15000,
-        readTimeout: 25000,
-        expectDataType: http.HttpDataType.STRING,
-        extraData: body.length > 0 ? body : undefined
-      });
-      const raw: string = typeof response.result === 'string' ? response.result : '';
-      if (response.responseCode < 200 || response.responseCode >= 400) {
-        throw new LibraryError(`图书馆接口 HTTP ${response.responseCode}`, LibraryErrorKind.NETWORK);
+      if (typeof client.on === 'function') {
+        client.on('headersReceive', (headers: Object) => {
+          receivedHeaders = headers;
+        });
+      }
+      let responseCode: number = 0;
+      let responseHeaders: Object | null = null;
+      let raw: string = '';
+      try {
+        const response = await client.request(`${OPAC_BASE}${path}`, {
+          method: method,
+          header: requestHeaders,
+          connectTimeout: 15000,
+          readTimeout: 25000,
+          expectDataType: http.HttpDataType.STRING,
+          maxRedirects: 0,
+          usingCache: false,
+          extraData: body.length > 0 ? body : undefined
+        });
+        responseCode = response.responseCode;
+        responseHeaders = response.header;
+        raw = typeof response.result === 'string' ? response.result : '';
+      } catch (requestError) {
+        const redirectLocation: string = headerText(receivedHeaders, 'location');
+        if (redirectLocation.length > 0) {
+          responseCode = 302;
+          responseHeaders = receivedHeaders;
+        } else {
+          throw new LibraryError('无法连接图书馆系统，请检查网络', LibraryErrorKind.NETWORK);
+        }
+      }
+      if (JxfwSession.epoch() !== requestEpoch) {
+        throw new LibraryError('登录账号已变化，请重新操作', LibraryErrorKind.SESSION);
+      }
+      let location: string = headerText(responseHeaders, 'location');
+      if (location.length === 0 && responseCode >= 300 && responseCode < 400) {
+        location = headerText(receivedHeaders, 'location');
+      }
+      if (responseCode >= 300 && responseCode < 400) {
+        if (location.length > 0 && isTrustedLibraryAuthRedirect(location)) {
+          throw new LibraryError('图书馆会话已失效，请重新登录', LibraryErrorKind.SESSION);
+        }
+        if (location.length > 0) {
+          throw new LibraryError('图书馆接口返回了非可信跳转', LibraryErrorKind.PROTOCOL);
+        }
+        throw new LibraryError(`图书馆接口 HTTP ${responseCode}`, LibraryErrorKind.NETWORK);
+      }
+      if (responseCode === 401) {
+        throw new LibraryError('图书馆会话已失效，请重新登录', LibraryErrorKind.SESSION);
+      }
+      if (responseCode < 200 || responseCode >= 400) {
+        throw new LibraryError(`图书馆接口 HTTP ${responseCode}`, LibraryErrorKind.NETWORK);
       }
       let envelope: LibraryEnvelope;
       try {
         envelope = JSON.parse(raw) as LibraryEnvelope;
       } catch (error) {
-        if (raw.trimStart().startsWith('<')) {
+        if (isExplicitLoginPage(raw)) {
           throw new LibraryError('图书馆会话已失效，请重新登录', LibraryErrorKind.SESSION);
         }
         throw new LibraryError('图书馆接口返回了无法解析的数据', LibraryErrorKind.PROTOCOL);
@@ -284,10 +366,16 @@ export class LibraryClient {
       }
       return envelope.data === undefined || envelope.data === null ? new Object() : envelope.data;
     } catch (error) {
-      if (error instanceof LibraryError && error.kind === LibraryErrorKind.SESSION && allowRetry) {
-        LibrarySession.clear();
-        await LibraryClient.ensureLoggedIn(true);
-        return LibraryClient.request(method, path, body, false);
+      if (error instanceof LibraryError && error.kind === LibraryErrorKind.SESSION) {
+        if (JxfwSession.epoch() !== requestEpoch) {
+          throw error;
+        }
+        if (!allowRetry) {
+          LibraryClient.clearIfCookie(requestCookie);
+          throw error;
+        }
+        return await LibraryClient.recoverAndRetry(
+          error, method, path, body, requestCookie, loginAttemptsAtStart, requestEpoch);
       }
       if (error instanceof LibraryError) {
         throw error;
@@ -296,6 +384,41 @@ export class LibraryClient {
     } finally {
       client.destroy();
     }
+  }
+
+  private static async recoverAndRetry(
+    sessionError: LibraryError,
+    method: http.RequestMethod,
+    path: string,
+    body: string,
+    requestCookie: string,
+    loginAttemptsAtStart: number,
+    requestEpoch: number
+  ): Promise<Object> {
+    if (JxfwSession.epoch() !== requestEpoch) {
+      throw new LibraryError('登录账号已变化，请重新操作', LibraryErrorKind.SESSION);
+    }
+    if (LibraryClient.loginRunning !== null) {
+      await LibraryClient.loginRunning;
+      if (JxfwSession.epoch() !== requestEpoch) {
+        throw new LibraryError('登录账号已变化，请重新操作', LibraryErrorKind.SESSION);
+      }
+      return LibraryClient.request(method, path, body, false, requestEpoch);
+    }
+    const current: string = LibrarySession.getCookie();
+    if (current.length > 0 && current !== requestCookie) {
+      return LibraryClient.request(method, path, body, false, requestEpoch);
+    }
+    if (LibraryClient.loginAttempts > loginAttemptsAtStart) {
+      LibraryClient.clearIfCookie(requestCookie);
+      throw sessionError;
+    }
+    LibraryClient.clearIfCookie(requestCookie);
+    await LibraryClient.ensureLoggedIn(true);
+    if (JxfwSession.epoch() !== requestEpoch) {
+      throw new LibraryError('登录账号已变化，请重新操作', LibraryErrorKind.SESSION);
+    }
+    return LibraryClient.request(method, path, body, false, requestEpoch);
   }
 
   static async fetchUser(): Promise<LibraryUser> {
