@@ -16,7 +16,7 @@ export struct CampusPage {
   @Consume('brandColor') brandColor: string = '#0A59F7';
   onOpenClassroom: () => void = () => {};
   onOpenGrades: () => void = () => {};
-  onOpenPhysical: () => void = () => {};
+  onOpenErke: () => void = () => {};
   onOpenMoreServices: () => void = () => {};
   onOpenSync: () => void = () => {};
   onOpenCampusNews: () => void = () => {};
@@ -199,10 +199,10 @@ export struct CampusPage {
           .layoutWeight(1)
           Column() {
             this.serviceCard(
-              $r('sys.symbol.star_fill'),
-              $r('app.string.campus_physical'),
-              $r('app.string.campus_physical_desc'),
-              () => this.onOpenPhysical()
+              $r('sys.symbol.star_rosette'),
+              $r('app.string.campus_erke'),
+              $r('app.string.campus_erke_desc'),
+              () => this.onOpenErke()
             )
           }
           .layoutWeight(1)

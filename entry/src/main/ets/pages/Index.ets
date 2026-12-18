@@ -37,6 +37,10 @@ import { EmptyClassroomPage } from './classroom/EmptyClassroomPage';
 import { SelectionPage } from './selection/SelectionPage';
 import { SelectionTaskPage } from './selection/SelectionTaskPage';
 import { GradesPage } from './grades/GradesPage';
+import { ErkePage } from './erke/ErkePage';
+import { EvaluationPage } from './evaluation/EvaluationPage';
+import { WorkStudyPage } from './workstudy/WorkStudyPage';
+import { ShiftImportPage } from './workstudy/ShiftImportPage';
 import { PhysicalTestPage } from './physical/PhysicalTestPage';
 import { TzcsLoginPage } from './physical/TzcsLoginPage';
 import { CourseEditPage } from './course/CourseEditPage';
@@ -46,7 +50,7 @@ import { EventEditPage } from './event/EventEditPage';
 import { AppNavActions } from '../common/AppNavActions';
 import { ClockTicker } from '../state/ClockTicker';
 import { DotSyncService } from '../services/dot/DotSyncService';
-import { CourseEditParam, EventEditParam } from '../domain/model/NavParams';
+import { CourseEditParam, EvaluationParam, EventEditParam } from '../domain/model/NavParams';
 
 @Entry
 @Component
@@ -189,6 +193,25 @@ struct Index {
     })
   }
 
+  private evaluationCourse(param: Object): string {
+    if (typeof param === 'string') {
+      return param as string;
+    }
+    if (param === null || param === undefined) {
+      return '';
+    }
+    const evaluation: EvaluationParam = param as EvaluationParam;
+    return evaluation.course !== undefined ? evaluation.course : '';
+  }
+
+  private evaluationTerm(param: Object): string {
+    if (param === null || param === undefined || typeof param === 'string') {
+      return '';
+    }
+    const evaluation: EvaluationParam = param as EvaluationParam;
+    return evaluation.term !== undefined ? evaluation.term : '';
+  }
+
   @Builder
   routeMap(name: string, param: Object) {
     if (name === 'classroom') {
@@ -231,7 +254,10 @@ struct Index {
         onOpenSync: () => this.stack.pushPathByName('sync', null),
         onOpenLibrary: () => this.stack.pushPathByName('library', null),
         onOpenSelection: () => this.stack.pushPathByName('selection', null),
-        onOpenElectricity: () => this.stack.pushPathByName('electricity', null)
+        onOpenElectricity: () => this.stack.pushPathByName('electricity', null),
+        onOpenPhysical: () => this.stack.pushPathByName('physical', null),
+        onOpenEvaluation: () => this.stack.pushPathByName('evaluation', { term: '', course: '' } as EvaluationParam),
+        onOpenWorkStudy: () => this.stack.pushPathByName('workstudy', null)
       })
     } else if (name === 'selection') {
       SelectionPage({
@@ -243,7 +269,26 @@ struct Index {
     } else if (name === 'selection-task') {
       SelectionTaskPage()
     } else if (name === 'grades') {
-      GradesPage({ onOpenSync: () => this.stack.pushPathByName('sync', null) })
+      GradesPage({
+        onOpenSync: () => this.stack.pushPathByName('sync', null),
+        onOpenEvaluation: (course: string, term: string) =>
+          this.stack.pushPathByName('evaluation', { course: course, term: term } as EvaluationParam)
+      })
+    } else if (name === 'erke') {
+      ErkePage({ onOpenSync: () => this.stack.pushPathByName('sync', null) })
+    } else if (name === 'evaluation') {
+      EvaluationPage({
+        onOpenSync: () => this.stack.pushPathByName('sync', null),
+        initialCourse: this.evaluationCourse(param),
+        initialTerm: this.evaluationTerm(param)
+      })
+    } else if (name === 'workstudy') {
+      WorkStudyPage({
+        onOpenSync: () => this.stack.pushPathByName('sync', null),
+        onOpenImport: () => this.stack.pushPathByName('shift-import', null)
+      })
+    } else if (name === 'shift-import') {
+      ShiftImportPage({ onDone: () => this.stack.pop() })
     } else if (name === 'physical') {
       PhysicalTestPage({ onOpenLogin: () => this.stack.pushPathByName('tzcs-login', null) })
     } else if (name === 'tzcs-login') {
@@ -290,7 +335,7 @@ struct Index {
           CampusPage({
             onOpenClassroom: () => this.stack.pushPathByName('classroom', null),
             onOpenGrades: () => this.stack.pushPathByName('grades', null),
-            onOpenPhysical: () => this.stack.pushPathByName('physical', null),
+            onOpenErke: () => this.stack.pushPathByName('erke', null),
             onOpenMoreServices: () => this.stack.pushPathByName('more-services', null),
             onOpenSync: () => this.stack.pushPathByName('sync', null),
             onOpenCampusNews: () => this.stack.pushPathByName('campus-news', null),

@@ -69,6 +69,14 @@
       "value": "完成教务同步或手动添加课程后，这里会显示今天的安排。"
     },
     {
+      "name": "today_no_course_title",
+      "value": "今天没有课程"
+    },
+    {
+      "name": "today_no_course_desc",
+      "value": "今天没有安排课程，可以查看其它日期或稍后刷新。"
+    },
+    {
       "name": "today_add_course",
       "value": "手动添加课程"
     },
@@ -87,6 +95,10 @@
     {
       "name": "today_next_hint",
       "value": "课程数据接入后，这里会显示下一节课的时间、地点和教师。"
+    },
+    {
+      "name": "today_next_done",
+      "value": "今天没有更多课程。"
     },
     {
       "name": "week_label",
@@ -591,6 +603,30 @@
     {
       "name": "scan_cancel",
       "value": "取消"
+    },
+    {
+      "name": "campus_erke",
+      "value": "第二课堂"
+    },
+    {
+      "name": "campus_erke_desc",
+      "value": "活动报名 · 学时统计"
+    },
+    {
+      "name": "campus_evaluation",
+      "value": "教师评价"
+    },
+    {
+      "name": "campus_evaluation_desc",
+      "value": "评教问卷 · 批量提交"
+    },
+    {
+      "name": "campus_workstudy",
+      "value": "勤工俭学"
+    },
+    {
+      "name": "campus_workstudy_desc",
+      "value": "排班工时 · 月度报送"
     }
   ]
 }

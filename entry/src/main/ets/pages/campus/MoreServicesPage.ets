@@ -27,6 +27,9 @@ export struct MoreServicesPage {
   onOpenLibrary: () => void = () => {};
   onOpenSelection: () => void = () => {};
   onOpenElectricity: () => void = () => {};
+  onOpenPhysical: () => void = () => {};
+  onOpenEvaluation: () => void = () => {};
+  onOpenWorkStudy: () => void = () => {};
 
   @StorageLink('clockTick') @Watch('onClockTick') clockTick: number = 0;
   @StorageLink('campusDataEnabled') @Watch('onCampusDataToggle') campusDataEnabled: boolean = true;
@@ -290,17 +293,51 @@ export struct MoreServicesPage {
           }
           .width('100%')
 
-          if (this.electricityEnabled) {
-            Row({ space: AppTheme.SPACE_MD }) {
+          Row({ space: AppTheme.SPACE_MD }) {
+            Column() {
+              this.serviceCard(
+                $r('sys.symbol.star_fill'),
+                $r('app.string.campus_physical'),
+                $r('app.string.campus_physical_desc'),
+                () => this.onOpenPhysical()
+              )
+            }
+            .layoutWeight(1)
+            Column() {
+              this.serviceCard(
+                $r('sys.symbol.square_and_pencil'),
+                $r('app.string.campus_evaluation'),
+                $r('app.string.campus_evaluation_desc'),
+                () => this.onOpenEvaluation()
+              )
+            }
+            .layoutWeight(1)
+          }
+          .width('100%')
+
+          Row({ space: AppTheme.SPACE_MD }) {
+            Column() {
+              this.serviceCard(
+                $r('sys.symbol.briefcase'),
+                $r('app.string.campus_workstudy'),
+                $r('app.string.campus_workstudy_desc'),
+                () => this.onOpenWorkStudy()
+              )
+            }
+            .layoutWeight(1)
+            if (this.electricityEnabled) {
               Column() {
                 this.electricityServiceCard()
               }
               .layoutWeight(1)
+            } else {
               Column()
                 .layoutWeight(1)
             }
-            .width('100%')
+          }
+          .width('100%')
 
+          if (this.electricityEnabled) {
             Text('电费查询为 Beta 功能，仍在适配中，结果仅供参考；可在「功能设置」中关闭。')
               .fontSize(AppTheme.FONT_TINY)
               .fontColor(AppTheme.TEXT_TERTIARY)

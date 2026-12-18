@@ -17,3 +17,8 @@ export interface EventEditParam {
   date: string;
   eventId: string;
 }
+
+export interface EvaluationParam {
+  term?: string;
+  course?: string;
+}
