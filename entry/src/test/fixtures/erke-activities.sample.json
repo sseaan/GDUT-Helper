@@ -1,0 +1,55 @@
+{
+  "code": 200,
+  "result": {
+    "items": [
+      {
+        "id": 9001,
+        "name": "测试讲座活动",
+        "host": "测试主办方",
+        "campusId": 1,
+        "topGroupId": 11,
+        "groupId": 1101,
+        "groupName": "测试社团",
+        "isLabour": false,
+        "periods": 1.5,
+        "address": "测试教学楼 A101",
+        "startTimeIso": "2025-12-20T14:00:00+08:00",
+        "endTimeText": "2025-12-20 16:00",
+        "applyStartTimeText": "2025-12-01 08:00",
+        "applyEndTimeMs": 1766073600000,
+        "applyType": "个人报名",
+        "capacity": 50,
+        "enrolled": 12,
+        "applyStatus": "报名中",
+        "activityStatus": "upcoming",
+        "coverUrl": "https://example.invalid/cover.jpg",
+        "isApplyNeedAudit": true
+      },
+      {
+        "id": 9002,
+        "name": "测试志愿活动",
+        "host": "测试志愿队",
+        "campusId": 9,
+        "topGroupId": 12,
+        "groupId": 1201,
+        "groupName": "测试志愿组织",
+        "isLabour": true,
+        "periods": 2.25,
+        "address": "测试校区广场",
+        "startTimeMs": 1766000000000,
+        "endTimeMs": 1766007200000,
+        "applyStartTimeMs": 1765500000000,
+        "applyEndTimeMs": 1766100000000,
+        "applyType": "团队报名",
+        "capacity": 20,
+        "enrolled": 20,
+        "applyStatus": "已满",
+        "activityStatus": "in_progress",
+        "isApplyNeedAudit": false
+      }
+    ],
+    "currentPage": 1,
+    "lastPage": 2,
+    "total": 3
+  }
+}

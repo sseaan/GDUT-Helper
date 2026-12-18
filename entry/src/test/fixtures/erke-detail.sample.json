@@ -1,0 +1,46 @@
+{
+  "code": 200,
+  "result": {
+    "activity": {
+      "id": 9001,
+      "name": "测试讲座活动",
+      "host": "测试主办方",
+      "campusId": 1,
+      "topGroupId": 11,
+      "groupId": 1101,
+      "groupName": "测试社团",
+      "isLabour": false,
+      "periods": 1.5,
+      "address": "测试教学楼 A101",
+      "startTimeText": "2025-12-20 14:00",
+      "endTimeText": "2025-12-20 16:00",
+      "applyStartTimeText": "2025-12-01 08:00",
+      "applyEndTimeText": "2025-12-19 23:59",
+      "applyType": "个人报名",
+      "capacity": 50,
+      "enrolled": 12,
+      "applyStatus": "报名中",
+      "activityStatus": "upcoming",
+      "isApplyNeedAudit": true
+    },
+    "content": "测试活动详情正文，仅用于离线解析样例。",
+    "departmentName": "测试部门",
+    "stuOrgName": "测试社团",
+    "colleges": ["测试学院A", "测试学院B"],
+    "participateWay": "线下参与",
+    "participateType": "讲座",
+    "isLocationLimit": true,
+    "isApplied": false,
+    "participateRecords": [
+      {
+        "id": 501,
+        "activityId": 9001,
+        "activityName": "测试讲座活动",
+        "status": "已签到",
+        "score": 5,
+        "periods": 1.5,
+        "createdAtText": "2025-12-20 16:10"
+      }
+    ]
+  }
+}

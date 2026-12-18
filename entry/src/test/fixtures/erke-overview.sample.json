@@ -1,0 +1,17 @@
+{
+  "code": 200,
+  "msg": "ok",
+  "result": {
+    "studentName": "测试学生",
+    "campusId": 1,
+    "entryYear": 2024,
+    "status": "在读",
+    "collegeName": "测试学院",
+    "majorName": "测试专业",
+    "yearLimit": 4,
+    "totalPeriods": 6.5,
+    "activitiesCount": 7,
+    "labourPeriods": 2,
+    "canUseLabour": true
+  }
+}

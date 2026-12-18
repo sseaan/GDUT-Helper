@@ -1,0 +1,83 @@
+{
+  "code": 200,
+  "result": {
+    "modules": [
+      {
+        "id": 11,
+        "name": "思想成长",
+        "minPeriods": 2,
+        "maxPeriods": 4,
+        "ratio": 0.5,
+        "maxCredit": 2,
+        "earnedPeriods": 1.5,
+        "records": [
+          {
+            "id": 101,
+            "periods": 1.5,
+            "topGroupId": 11,
+            "groupId": 1101,
+            "termId": "202601",
+            "schoolYear": "2025-2026",
+            "termLabel": "2025-2026学年第一学期",
+            "activityId": 9001,
+            "activityName": "测试讲座",
+            "sourceType": "活动",
+            "createdAtText": "2025-12-01 10:00"
+          }
+        ]
+      },
+      {
+        "id": 12,
+        "name": "实践公益",
+        "minPeriods": 1,
+        "maxPeriods": 2,
+        "ratio": 1,
+        "maxCredit": 1,
+        "earnedPeriods": 1,
+        "records": [
+          {
+            "id": 102,
+            "periods": 1,
+            "topGroupId": 12,
+            "groupId": 1201,
+            "termId": "202601",
+            "schoolYear": "2025-2026",
+            "termLabel": "2025-2026学年第一学期",
+            "activityId": 9002,
+            "activityName": "测试志愿服务",
+            "sourceType": "劳动",
+            "createdAtText": "2025-12-08 09:30"
+          }
+        ]
+      }
+    ],
+    "periods": [
+      {
+        "id": 101,
+        "periods": 1.5,
+        "topGroupId": 11,
+        "groupId": 1101,
+        "termId": "202601",
+        "schoolYear": "2025-2026",
+        "termLabel": "2025-2026学年第一学期",
+        "activityId": 9001,
+        "activityName": "测试讲座",
+        "sourceType": "活动",
+        "createdAtText": "2025-12-01 10:00"
+      },
+      {
+        "id": 102,
+        "periods": 1,
+        "topGroupId": 12,
+        "groupId": 1201,
+        "termId": "202601",
+        "schoolYear": "2025-2026",
+        "termLabel": "2025-2026学年第一学期",
+        "activityId": 9002,
+        "activityName": "测试志愿服务",
+        "sourceType": "劳动",
+        "createdAtText": "2025-12-08 09:30"
+      }
+    ]
+  }
+}
