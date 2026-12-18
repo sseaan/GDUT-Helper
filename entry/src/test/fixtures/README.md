@@ -38,3 +38,23 @@ fixture → Parser → 领域对象 → 断言
 ```
 
 解析器不得依赖 UI、网络或数据库；真实网络响应先经脱敏再进入仓库。后续如果接口字段发生变化，先更新 fixture 和测试，再修改解析器。
+
+## 办事大厅成绩单样例
+
+| 文件 | 来源端点/页面 | 用途 |
+| --- | --- | --- |
+| `egudut-transcript.sample.json` | `POST https://e.gdut.edu.cn/infoplus/interface/render`（虚构成绩值） | 中文成绩单字段解析：学期标签归一化、成绩/学分/绩点数组、空绩点五级制作业 |
+| `egudut-transcript-shell.sample.html` | 按 InfoPlus 渲染壳页字段构造的脱敏 HTML（不是真实页面） | 提取 `formStepId` 与 CSRF token；测试按场景在内存中生成动态步骤编号与 CSRF，不复用真实表单编号 |
+
+样例中的课程、成绩、学号和 stepId 均为虚构值，不包含真实账号、Cookie、真实表单编号或流程实例数据。正式只读验证只记录字段形态与结果计数，未将真实页面、个人数据或会话写入 fixture。
+
+## 第二课堂样例
+
+| 文件 | 来源端点/页面 | 用途 |
+| --- | --- | --- |
+| `erke-overview.sample.json` | `GET https://erke.gdut.edu.cn/api/student/dashboard/index`（按公开协议线索构造） | 二课个人概览与累计学时解析 |
+| `erke-modules.sample.json` | `GET https://erke.gdut.edu.cn/api/student/dashboard/course`、`GET https://erke.gdut.edu.cn/api/student/dashboard/period`（按公开协议线索构造） | 五大模块进度、学时分账与学时明细解析 |
+| `erke-activities.sample.json` | `GET https://erke.gdut.edu.cn/api/student/activity`、`GET https://erke.gdut.edu.cn/api/student/activity/my`（按公开协议线索构造） | 活动分页、三种时间字段、校区/状态/报名字段解析 |
+| `erke-detail.sample.json` | `GET https://erke.gdut.edu.cn/api/student/activity/{id}`（按公开协议线索构造） | 活动详情、正文、院系与参与记录解析 |
+
+以上样例用于离线解析器与接口形态回归，沿用本目录脱敏规则：姓名、学院、活动、社团、地点和编号均为虚构值，不包含真实账号、Cookie、`student-token`、Bearer 令牌、ticket 或请求头。样例按公开模型注释中的路径和字段构造，**不代表已与真实二课接口联调**；真实响应字段、分页/筛选参数和报名请求体仍需抓包或账号实测确认，确认后应同步更新样例与本说明。
