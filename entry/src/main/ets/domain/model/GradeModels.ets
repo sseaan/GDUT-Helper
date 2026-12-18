@@ -9,6 +9,8 @@ export interface JxfwGrade {
   studyMode: string;
   examType: string;
   status: string;
+  /** jxfw wpj=1: evaluation pending, grade hidden. Optional for old cached rows. */
+  unevaluated?: boolean;
 }
 
 export interface GradeSummary {
@@ -22,4 +24,9 @@ export interface GradeSummary {
 export interface GradeCache {
   updatedAt: number;
   grades: JxfwGrade[];
+  /** Rows last returned by the e.gdut transcript application (optional; old caches omit it). */
+  transcriptGrades?: JxfwGrade[];
+  transcriptUpdatedAt?: number;
+  /** Missing-grade signature checked by the last transcript lookup (optional; old caches omit it). */
+  transcriptCheckedKey?: string;
 }

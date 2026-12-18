@@ -17,6 +17,7 @@ interface GradeRaw {
   ksqkmc?: string;
   ksqk?: string;
   bz?: string;
+  wpj?: string | number | boolean | null;
 }
 
 interface GradeEnvelope {
@@ -40,6 +41,23 @@ function numberValue(value: string | number | null | undefined): number {
 }
 
 export class JxfwGradeParser {
+  private static flag(value: string | number | boolean | null | undefined): boolean {
+    if (value === true) {
+      return true;
+    }
+    if (typeof value === 'number') {
+      return value === 1;
+    }
+    if (typeof value === 'string') {
+      const text: string = value.trim().toLowerCase();
+      if (text === 'true' || text === '是') {
+        return true;
+      }
+      return Number.parseFloat(text) === 1;
+    }
+    return false;
+  }
+
   static parsePage(raw: string): JxfwGrade[] {
     try {
       const envelope: GradeEnvelope = JSON.parse(raw) as GradeEnvelope;
@@ -50,6 +68,12 @@ export class JxfwGradeParser {
         if (name.length === 0) {
           continue;
         }
+        const statusText: string = text(row.cjztmc).length > 0 ? text(row.cjztmc)
+          : (text(row.cjzt).length > 0 ? text(row.cjzt)
+            : (text(row.ksqkmc).length > 0 ? text(row.ksqkmc)
+              : (text(row.ksqk).length > 0 ? text(row.ksqk) : text(row.bz))));
+        const unevaluated: boolean = JxfwGradeParser.flag(row.wpj) ||
+          statusText.includes('未评教');
         result.push({
           term: text(row.xnxqdm),
           code: text(row.kcbh),
@@ -60,10 +84,8 @@ export class JxfwGradeParser {
           category: text(row.kcdlmc).length > 0 ? text(row.kcdlmc) : text(row.kcxzmc),
           studyMode: text(row.xdfsmc),
           examType: text(row.ksxzmc).length > 0 ? text(row.ksxzmc) : text(row.cjfsmc),
-          status: text(row.cjztmc).length > 0 ? text(row.cjztmc)
-            : (text(row.cjzt).length > 0 ? text(row.cjzt)
-              : (text(row.ksqkmc).length > 0 ? text(row.ksqkmc)
-                : (text(row.ksqk).length > 0 ? text(row.ksqk) : text(row.bz))))
+          status: statusText,
+          unevaluated: unevaluated
         });
       }
       return result;
@@ -79,6 +101,13 @@ export class JxfwGradeParser {
 
   static isUngraded(grade: JxfwGrade): boolean {
     return grade.score.length === 0 && grade.gpa === 0;
+  }
+
+  static isUnevaluated(grade: JxfwGrade): boolean {
+    if (grade.score.trim().length > 0) {
+      return false;
+    }
+    return grade.unevaluated === true || grade.status.includes('未评教');
   }
 
   static isPassed(grade: JxfwGrade): boolean {

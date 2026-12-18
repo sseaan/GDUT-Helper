@@ -1,0 +1,27 @@
+{
+  "_comment": "脱敏样例：POST https://e.gdut.edu.cn/infoplus/interface/render 的 entities[0].data。结构与真实成绩单表格字段一致，课程与成绩均为构造值。",
+  "errno": 0,
+  "ecode": "SUCCEED",
+  "error": "Succeed.",
+  "entities": [
+    {
+      "data": {
+        "fieldCJXXXQ": ["2026秋季", "2026春季", "2025秋季", "2026秋季"],
+        "fieldCJXXKCBH": ["TMP0001", "TMP0002", "TMP0003", "TMP0004"],
+        "fieldCJXXKCMC": ["专业导论", "程序设计", "大学英语", "隐藏课程"],
+        "fieldCJXXKCXZ": ["专业基础课", "专业基础课", "通识教育课", "公共选修课"],
+        "fieldCJXXCJ": ["76", "82", "合格", "91"],
+        "fieldCJXXXF": ["1", "3", "2", "1.5"],
+        "fieldCJXXCJJD": ["2.6", "3.2", "", "4.1"],
+        "fieldCJXXCJFS": ["百分制", "百分制", "五级制", "百分制"],
+        "fieldCJXXKSXZ": ["正常考试", "正常考试", "正常考试", "正常考试"],
+        "fieldZXF": "7.5",
+        "fieldBXXF": "7.5",
+        "fieldXXXF": "0.0",
+        "fieldXXZXF": "0.0",
+        "fieldPJJD": "3.10",
+        "fieldPJCJ": "83.00"
+      }
+    }
+  ]
+}
