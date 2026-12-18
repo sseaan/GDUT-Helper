@@ -8,14 +8,25 @@ const SUITES = [
   './calendar.cjs',
   './reminder.cjs',
   './classroom.cjs',
+  './library-portal-auth.cjs',
   './agenda.cjs',
+  './today.cjs',
   './widget.cjs',
   './xlsx.cjs',
   './fileio.cjs',
   './selection.cjs',
   './settings.cjs',
   './term-selection.cjs',
-  './dot.cjs'
+  './dot.cjs',
+  './transcript.cjs',
+  './transcript-shell.cjs',
+  './erke.cjs',
+  './erke-progress.cjs',
+  './erke-cas.cjs',
+  './evaluation.cjs',
+  './evaluation-form.cjs',
+  './workstudy.cjs',
+  './shift-import.cjs'
 ];
 const tests = SUITES.flatMap((file) => {
   const suite = require(file);
