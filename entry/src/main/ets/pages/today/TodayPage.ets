@@ -28,6 +28,7 @@ export struct TodayPage {
   @State courses: ExpandedCourse[] = [];
   @State dbEvents: Event[] = [];
   @State todayWeek: number = 0;
+  @State hasSemesterCourses: boolean = false;
   @State loading: boolean = true;
   @State selectedCourse: ExpandedCourse | null = null;
   @State showCourseSheet: boolean = false;
@@ -84,6 +85,7 @@ export struct TodayPage {
         this.courses = [];
         this.dbEvents = [];
         this.todayWeek = 0;
+        this.hasSemesterCourses = false;
         widgetReady = true;
         return;
       }
@@ -94,15 +96,18 @@ export struct TodayPage {
       const today: Date = new Date();
       const date: Date = new Date(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()));
       this.todayWeek = weekOf(semester.startDate, date);
+      const semesterCourses: Course[] =
+        await TimetableRepository.listCourses(this.context(), semester.id);
+      if (token !== this.loadToken) {
+        return;
+      }
+      this.hasSemesterCourses = semesterCourses.length > 0;
       if (this.todayWeek < 1 || this.todayWeek > semester.totalWeeks) {
         this.courses = [];
         widgetReady = true;
         return;
       }
-      allCourses = await TimetableRepository.listCourses(this.context(), semester.id);
-      if (token !== this.loadToken) {
-        return;
-      }
+      allCourses = semesterCourses;
       exceptions = await TimetableRepository.listExceptions(this.context(), semester.id);
       if (token !== this.loadToken) {
         return;
@@ -116,6 +121,7 @@ export struct TodayPage {
       }
       this.courses = [];
       this.dbEvents = [];
+      this.hasSemesterCourses = false;
     } finally {
       if (token === this.loadToken) {
         this.loading = false;
@@ -434,6 +440,26 @@ export struct TodayPage {
             }, (course: ExpandedCourse) => this.cardKey(course))
           }
           .width('100%')
+        } else if (this.hasSemesterCourses) {
+          Column({ space: AppTheme.SPACE_MD }) {
+            SymbolGlyph($r('sys.symbol.clock'))
+              .fontSize(36)
+              .fontColor([this.brandTextColor])
+            Text($r('app.string.today_no_course_title'))
+              .fontSize(AppTheme.FONT_HEADING)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(AppTheme.TEXT_PRIMARY)
+            Text($r('app.string.today_no_course_desc'))
+              .fontSize(AppTheme.FONT_BODY - 1)
+              .fontColor(AppTheme.TEXT_SECONDARY)
+              .textAlign(TextAlign.Center)
+              .lineHeight(20)
+          }
+          .width('100%')
+          .padding(AppTheme.SPACE_XL)
+          .backgroundColor(AppTheme.CARD_BG)
+          .borderRadius(AppTheme.CARD_RADIUS)
+          .alignItems(HorizontalAlign.Center)
         } else {
           Column({ space: AppTheme.SPACE_MD }) {
             SymbolGlyph($r('sys.symbol.clock'))
@@ -513,7 +539,9 @@ export struct TodayPage {
               .fontColor(AppTheme.TEXT_SECONDARY)
               .width('100%')
           } else {
-            Text($r('app.string.today_next_hint'))
+            Text(this.hasSemesterCourses
+              ? $r('app.string.today_next_done')
+              : $r('app.string.today_next_hint'))
               .fontSize(AppTheme.FONT_CAPTION)
               .fontColor(AppTheme.TEXT_SECONDARY)
               .width('100%')
