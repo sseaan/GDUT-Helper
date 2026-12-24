@@ -258,6 +258,85 @@ function createPortalEnv(handler, options) {
   };
 }
 
+function serviceCardLike(title, mainInfo, needRetrieve) {
+  return {
+    wid: `wid-${title}`,
+    title,
+    iconUrl: '',
+    mainInfo,
+    subInfo: '',
+    linkUrl: '',
+    needRetrieve: needRetrieve === true,
+    accessTime: ''
+  };
+}
+
+function createPortalServiceEnv(options) {
+  const settings = options || {};
+  const loader = createLoader();
+  const previousStorage = global.AppStorage;
+  const storage = new Map();
+  global.AppStorage = {
+    get(key) {
+      return storage.has(key) ? storage.get(key) : undefined;
+    },
+    setOrCreate(key, value) {
+      storage.set(key, value);
+    }
+  };
+  const state = {
+    cardsCalls: 0,
+    detailCalls: 0,
+    cards: settings.cards || [],
+    cardError: settings.cardError || null,
+    detailHandler: settings.detailHandler || (() => null),
+    fetchCardsHook: settings.fetchCardsHook || null
+  };
+  loader.mock('services/portal/PortalClient', {
+    PortalClient: {
+      async fetchPersonalCards() {
+        state.cardsCalls++;
+        if (typeof state.fetchCardsHook === 'function') {
+          await state.fetchCardsHook(state);
+        }
+        if (state.cardError) {
+          throw state.cardError;
+        }
+        return state.cards;
+      },
+      async fetchPersonalCardDetail(wid) {
+        state.detailCalls++;
+        return await state.detailHandler(wid, state);
+      },
+      async fetchNews() {
+        return { items: [], total: 0, page: 1, pageSize: 6, fetchedAt: Date.now() };
+      },
+      async fetchArticleImage() {
+        return '';
+      }
+    }
+  });
+  const { JxfwSession } = loader.load('services/jxfw/JxfwSession');
+  const { PortalSession } = loader.load('services/portal/PortalSession');
+  const { PortalService } = loader.load('services/portal/PortalService');
+  const { PortalError, PortalErrorKind } = loader.load('services/portal/PortalModels');
+  return {
+    state,
+    JxfwSession,
+    PortalSession,
+    PortalService,
+    PortalError,
+    PortalErrorKind,
+    restore() {
+      if (previousStorage === undefined) {
+        delete global.AppStorage;
+      } else {
+        global.AppStorage = previousStorage;
+      }
+    }
+  };
+}
+
 function cardCalls(calls) {
   return calls.filter((call) => call.url.startsWith(`${EHALL_BASE}/execCardMethod/`));
 }
@@ -1084,6 +1163,151 @@ const tests = [
         'WISCPSID=new-account; route=ehall-new');
     } finally {
       responseEnv.restore();
+    }
+  }],
+
+  ['校园数据：72 小时缓存、手动刷新绕过与失败保留不续期', async () => {
+    const env = createPortalServiceEnv({
+      cards: [serviceCardLike('校园卡', '余额: 10元', false)]
+    });
+    const realNow = Date.now;
+    let now = 1800000000000;
+    Date.now = () => now;
+    try {
+      const ttl = 72 * 60 * 60 * 1000;
+      env.JxfwSession.setCookie('portal-cookie-a', 'account-a');
+      const first = await env.PortalService.loadDashboard(false);
+      assert.equal(env.state.cardsCalls, 1);
+      assert.equal(first.fetchedAt, now);
+      assert.equal(env.PortalService.cachedDashboard().fetchedAt, now);
+
+      now = first.fetchedAt + ttl - 1;
+      const cached = await env.PortalService.loadDashboard(false);
+      assert.equal(env.state.cardsCalls, 1, '72 小时内再次访问不得自动刷新');
+      assert.equal(cached.fetchedAt, first.fetchedAt);
+
+      now = first.fetchedAt + ttl;
+      const refreshed = await env.PortalService.loadDashboard(false);
+      assert.equal(env.state.cardsCalls, 2, '满 72 小时再次访问自动刷新');
+      assert.equal(refreshed.fetchedAt, now);
+
+      now += 1000;
+      const manual = await env.PortalService.loadDashboard(true);
+      assert.equal(env.state.cardsCalls, 3, '手动刷新绕过缓存');
+      assert.equal(manual.fetchedAt, now);
+
+      const beforeFailure = env.PortalService.cachedDashboard();
+      now = beforeFailure.fetchedAt + ttl;
+      env.state.cardError = new Error('offline portal failure');
+      await assert.rejects(() => env.PortalService.loadDashboard(false), /offline portal failure/);
+      const afterFailure = env.PortalService.cachedDashboard();
+      assert.ok(afterFailure !== null);
+      assert.equal(afterFailure.fetchedAt, beforeFailure.fetchedAt,
+        '失败保留旧数据且不续期');
+      env.state.cardError = null;
+      const retried = await env.PortalService.loadDashboard(false);
+      assert.equal(env.state.cardsCalls, 5, '未续期的旧缓存仍会触发重试');
+      assert.equal(retried.fetchedAt, now);
+
+      const callsBeforeSwitch = env.state.cardsCalls;
+      env.state.cards = [serviceCardLike('校园卡', '余额: 20元', false)];
+      env.JxfwSession.setCookie('portal-cookie-b', 'account-b');
+      assert.equal(env.PortalService.cachedDashboard(), null, '换号后缓存不可见');
+      const switched = await env.PortalService.loadDashboard(false);
+      assert.equal(env.state.cardsCalls, callsBeforeSwitch + 1);
+      assert.equal(switched.campusCard.mainInfo, '余额: 20元');
+    } finally {
+      Date.now = realNow;
+      env.restore();
+    }
+  }],
+
+  ['校园数据：详情失败不锁三天、空列表不缓存且已有缓存保留旧值', async () => {
+    let detailFails = true;
+    const env = createPortalServiceEnv({
+      cards: [serviceCardLike('校园卡', '列表旧值', true)],
+      detailHandler: async () => {
+        if (detailFails) {
+          throw new Error('detail unavailable');
+        }
+        return serviceCardLike('校园卡', '详情新值', false);
+      }
+    });
+    const realNow = Date.now;
+    let now = 1800000000000;
+    Date.now = () => now;
+    try {
+      env.JxfwSession.setCookie('portal-cookie-a', 'account-a');
+      const first = await env.PortalService.loadDashboard(false);
+      assert.equal(first.fetchedAt, 0, '详情失败不得标记为成功刷新');
+      assert.equal(env.state.cardsCalls, 1);
+      assert.equal(env.state.detailCalls, 1);
+      assert.equal(env.PortalService.cachedDashboard(), null, '详情失败不得写入三天缓存');
+
+      detailFails = false;
+      now += 1000;
+      const second = await env.PortalService.loadDashboard(false);
+      assert.equal(env.state.cardsCalls, 2, '详情失败后下次访问应再次抓取');
+      assert.equal(env.state.detailCalls, 2);
+      assert.equal(second.fetchedAt, now);
+      assert.equal(second.campusCard.mainInfo, '详情新值');
+      assert.equal(env.PortalService.cachedDashboard().fetchedAt, now);
+
+      now += 1000;
+      detailFails = true;
+      const oldFetchedAt = now - 1000;
+      const third = await env.PortalService.loadDashboard(true);
+      assert.equal(third.fetchedAt, oldFetchedAt, '详情失败保留旧缓存时间戳');
+      assert.equal(env.PortalService.cachedDashboard().fetchedAt, oldFetchedAt);
+      assert.equal(env.PortalService.cachedDashboard().campusCard.mainInfo, '详情新值');
+
+      env.PortalService.clearSession();
+      detailFails = false;
+      env.state.cards = [];
+      const empty = await env.PortalService.loadDashboard(false);
+      assert.equal(empty.fetchedAt, 0);
+      assert.equal(env.PortalService.cachedDashboard(), null, '空列表不得写入三天缓存');
+      const callsBeforeRetry = env.state.cardsCalls;
+      const emptyAgain = await env.PortalService.loadDashboard(false);
+      assert.equal(emptyAgain.fetchedAt, 0);
+      assert.equal(env.state.cardsCalls, callsBeforeRetry + 1, '空列表下次访问仍会抓取');
+    } finally {
+      Date.now = realNow;
+      env.restore();
+    }
+  }],
+
+  ['校园数据：请求中换号返回会话错误且不写入旧缓存', async () => {
+    let releaseCards;
+    const cardsGate = new Promise((resolve) => {
+      releaseCards = resolve;
+    });
+    let enteredCards;
+    const enteredPromise = new Promise((resolve) => {
+      enteredCards = resolve;
+    });
+    const env = createPortalServiceEnv({
+      cards: [serviceCardLike('校园卡', '账号A', false)],
+      fetchCardsHook: async () => {
+        enteredCards();
+        await cardsGate;
+      }
+    });
+    const realNow = Date.now;
+    Date.now = () => 1800000000000;
+    try {
+      env.JxfwSession.setCookie('portal-cookie-a', 'account-a');
+      const pending = env.PortalService.loadDashboard(false);
+      await enteredPromise;
+      env.JxfwSession.setCookie('portal-cookie-b', 'account-b');
+      releaseCards();
+      const error = await pending.then(() => null, (caught) => caught);
+      assert.ok(error instanceof env.PortalError);
+      assert.equal(error.kind, env.PortalErrorKind.SESSION);
+      assert.equal(env.PortalService.cachedDashboard(), null);
+    } finally {
+      Date.now = realNow;
+      env.restore();
     }
   }]
 ];

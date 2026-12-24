@@ -1,6 +1,10 @@
+import { isRecentPersonalData } from '../../common/PersonalDataCache';
+import { JxfwSession } from '../jxfw/JxfwSession';
 import { PortalClient } from './PortalClient';
 import {
   PortalDashboard,
+  PortalError,
+  PortalErrorKind,
   PortalNewsItem,
   PortalNewsPage,
   PortalNewsPreview,
@@ -9,8 +13,12 @@ import {
 } from './PortalModels';
 import { PortalSession } from './PortalSession';
 
-const DASHBOARD_TTL_MS: number = 5 * 60 * 1000;
 const NEWS_TTL_MS: number = 3 * 60 * 1000;
+
+interface PortalDetailOutcome {
+  card: PortalPersonalCard;
+  complete: boolean;
+}
 
 function findCard(cards: PortalPersonalCard[], keyword: string): PortalPersonalCard | null {
   const card: PortalPersonalCard | undefined =
@@ -20,10 +28,42 @@ function findCard(cards: PortalPersonalCard[], keyword: string): PortalPersonalC
 
 export class PortalService {
   private static dashboardCache: PortalDashboard | null = null;
+  private static dashboardAccount: string = '';
+  private static dashboardEpoch: number = -1;
+  private static dashboardScopeReady: boolean = false;
+  private static dashboardGeneration: number = 0;
   private static newsPreviewCache: PortalNewsPreview | null = null;
   private static newsPages: Map<string, PortalNewsPage> = new Map();
 
+  private static clearDashboardCache(): void {
+    PortalService.dashboardCache = null;
+    PortalService.dashboardGeneration++;
+  }
+
+  private static syncDashboardScope(): void {
+    const account: string = JxfwSession.getUsername().trim();
+    const epoch: number = JxfwSession.epoch();
+    if (!PortalService.dashboardScopeReady ||
+      PortalService.dashboardAccount !== account ||
+      PortalService.dashboardEpoch !== epoch) {
+      PortalService.clearDashboardCache();
+      PortalService.dashboardAccount = account;
+      PortalService.dashboardEpoch = epoch;
+      PortalService.dashboardScopeReady = true;
+    }
+  }
+
+  private static ensureDashboardScope(account: string, epoch: number,
+    generation: number): void {
+    const currentAccount: string = JxfwSession.getUsername().trim();
+    if (JxfwSession.epoch() !== epoch || currentAccount !== account ||
+      PortalService.dashboardGeneration !== generation) {
+      throw new PortalError('登录账号已变化，请重新操作', PortalErrorKind.SESSION);
+    }
+  }
+
   static cachedDashboard(): PortalDashboard | null {
+    PortalService.syncDashboardScope();
     return PortalService.dashboardCache;
   }
 
@@ -32,7 +72,7 @@ export class PortalService {
   }
 
   static clearCache(): void {
-    PortalService.dashboardCache = null;
+    PortalService.clearDashboardCache();
     PortalService.newsPreviewCache = null;
     PortalService.newsPages.clear();
   }
@@ -43,18 +83,25 @@ export class PortalService {
   }
 
   static async loadDashboard(force: boolean = false): Promise<PortalDashboard> {
+    PortalService.syncDashboardScope();
+    const scopeAccount: string = PortalService.dashboardAccount;
+    const scopeEpoch: number = PortalService.dashboardEpoch;
+    const generation: number = PortalService.dashboardGeneration;
     const now: number = Date.now();
     if (!force && PortalService.dashboardCache !== null &&
-      now - PortalService.dashboardCache.fetchedAt < DASHBOARD_TTL_MS) {
+      isRecentPersonalData(PortalService.dashboardCache.fetchedAt, now)) {
       return PortalService.dashboardCache;
     }
     const cards: PortalPersonalCard[] = await PortalClient.fetchPersonalCards();
+    PortalService.ensureDashboardScope(scopeAccount, scopeEpoch, generation);
     let campusCard: PortalPersonalCard | null = findCard(cards, '校园卡');
     let library: PortalPersonalCard | null = findCard(cards, '图书借阅');
     let network: PortalPersonalCard | null = findCard(cards, '校园网');
+    const hasUsableCard: boolean = cards.length > 0 &&
+      (campusCard !== null || library !== null || network !== null);
 
     // 三张详情卡互不依赖，并发取；串行会让首屏多等两三个往返。
-    const jobs: Promise<PortalPersonalCard>[] = [];
+    const jobs: Promise<PortalDetailOutcome>[] = [];
     const slots: number[] = [];
     if (campusCard !== null && campusCard.needRetrieve) {
       jobs.push(PortalService.detailOr(campusCard));
@@ -68,36 +115,58 @@ export class PortalService {
       jobs.push(PortalService.detailOr(network));
       slots.push(3);
     }
+    let detailsComplete: boolean = true;
     if (jobs.length > 0) {
-      const resolved: PortalPersonalCard[] = await Promise.all(jobs);
-      for (let index = 0; index < resolved.length; index++) {
+      const outcomes: PortalDetailOutcome[] = await Promise.all(jobs);
+      for (let index = 0; index < outcomes.length; index++) {
+        const outcome: PortalDetailOutcome = outcomes[index];
+        if (!outcome.complete) {
+          detailsComplete = false;
+        }
         if (slots[index] === 1) {
-          campusCard = resolved[index];
+          campusCard = outcome.card;
         } else if (slots[index] === 2) {
-          library = resolved[index];
+          library = outcome.card;
         } else {
-          network = resolved[index];
+          network = outcome.card;
         }
       }
     }
-
+    PortalService.ensureDashboardScope(scopeAccount, scopeEpoch, generation);
+    if (!hasUsableCard || !detailsComplete) {
+      // 空列表/无可用卡片或详情失败不能按成功刷新写入 72 小时缓存；
+      // 已有缓存保留原时间戳。
+      const previous: PortalDashboard | null = PortalService.dashboardCache;
+      if (previous !== null) {
+        return previous;
+      }
+      return {
+        campusCard: campusCard,
+        library: library,
+        network: network,
+        fetchedAt: 0
+      };
+    }
     const dashboard: PortalDashboard = {
       campusCard: campusCard,
       library: library,
       network: network,
-      fetchedAt: now
+      fetchedAt: Date.now()
     };
     PortalService.dashboardCache = dashboard;
     return dashboard;
   }
 
-  private static async detailOr(card: PortalPersonalCard): Promise<PortalPersonalCard> {
+  private static async detailOr(card: PortalPersonalCard): Promise<PortalDetailOutcome> {
     try {
       const detail: PortalPersonalCard | null =
         await PortalClient.fetchPersonalCardDetail(card.wid);
-      return detail === null ? card : detail;
+      if (detail === null) {
+        return { card: card, complete: false };
+      }
+      return { card: detail, complete: true };
     } catch (error) {
-      return card;
+      return { card: card, complete: false };
     }
   }
 
