@@ -187,6 +187,118 @@ export function filterErkeActivitiesByKeyword(activities: ErkeActivity[], keywor
   });
 }
 
+function matchesErkeActivityStatus(activity: ErkeActivity,
+  status: ErkeActivityStatusFilter, now: number): boolean {
+  if (status === ErkeActivityStatusFilter.ALL) {
+    return true;
+  }
+  const visual: ErkeActivityVisualState = resolveErkeActivityVisualState(activity, now);
+  if (status === ErkeActivityStatusFilter.ONGOING) {
+    return visual === ErkeActivityVisualState.ONGOING;
+  }
+  if (status === ErkeActivityStatusFilter.ENDED) {
+    return visual === ErkeActivityVisualState.ENDED;
+  }
+  // 「报名中」按报名时间窗口判断，不能因为本人已报名/名额已满就忽略已截止。
+  if (visual === ErkeActivityVisualState.ENDED || applyClosedStatus(activity.applyStatus)) {
+    return false;
+  }
+  if (applyNotStartedStatus(activity.applyStatus)) {
+    return false;
+  }
+  if (activity.applyStartTimeMs > 0 && now < activity.applyStartTimeMs) {
+    return false;
+  }
+  if (activity.applyEndTimeMs > 0 && now > activity.applyEndTimeMs) {
+    return false;
+  }
+  return true;
+}
+
+export function filterErkeActivitiesByStatus(activities: ErkeActivity[],
+  status: ErkeActivityStatusFilter, now: number = Date.now()): ErkeActivity[] {
+  if (status === ErkeActivityStatusFilter.ALL) {
+    return activities.slice();
+  }
+  return activities.filter((item: ErkeActivity) =>
+    matchesErkeActivityStatus(item, status, now));
+}
+
+interface ErkeSortableActivity {
+  activity: ErkeActivity;
+  index: number;
+}
+
+function compareKnownStartTime(left: ErkeActivity, right: ErkeActivity): number {
+  const leftKnown: boolean = left.startTimeMs > 0;
+  const rightKnown: boolean = right.startTimeMs > 0;
+  if (leftKnown && rightKnown) {
+    return left.startTimeMs - right.startTimeMs;
+  }
+  if (leftKnown) {
+    return -1;
+  }
+  if (rightKnown) {
+    return 1;
+  }
+  return 0;
+}
+
+/**
+ * 本地排序兜底；同值保持服务端原始顺序，避免切换排序丢分页稳定性。
+ * 「最新」沿用服务端已排序的返回顺序；模型无发布时间，不凭空按 id 重排。
+ */
+export function sortErkeActivities(activities: ErkeActivity[],
+  sort: ErkeActivitySort, now: number = Date.now()): ErkeActivity[] {
+  if (sort === ErkeActivitySort.DEFAULT || sort === ErkeActivitySort.LATEST) {
+    return activities.slice();
+  }
+  const rows: ErkeSortableActivity[] = [];
+  for (let i = 0; i < activities.length; i++) {
+    rows.push({ activity: activities[i], index: i });
+  }
+  rows.sort((left: ErkeSortableActivity, right: ErkeSortableActivity) => {
+    const a: ErkeActivity = left.activity;
+    const b: ErkeActivity = right.activity;
+    let order: number = 0;
+    if (sort === ErkeActivitySort.SOONEST) {
+      const leftEnded: boolean =
+        resolveErkeActivityVisualState(a, now) === ErkeActivityVisualState.ENDED;
+      const rightEnded: boolean =
+        resolveErkeActivityVisualState(b, now) === ErkeActivityVisualState.ENDED;
+      if (leftEnded !== rightEnded) {
+        order = leftEnded ? 1 : -1;
+      } else if (!leftEnded) {
+        order = compareKnownStartTime(a, b);
+      }
+    } else if (sort === ErkeActivitySort.MOST_PERIODS) {
+      order = b.periods - a.periods;
+    }
+    if (order === 0) {
+      order = left.index - right.index;
+    }
+    return order;
+  });
+  const result: ErkeActivity[] = [];
+  for (const row of rows) {
+    result.push(row.activity);
+  }
+  return result;
+}
+
+/** 服务端可能忽略筛选参数，列表层统一按当前查询本地过滤作为兜底。 */
+export function filterErkeActivitiesByQuery(activities: ErkeActivity[],
+  query: ErkeActivityQuery, now: number = Date.now()): ErkeActivity[] {
+  const byKeyword: ErkeActivity[] = filterErkeActivitiesByKeyword(activities, query.keyword);
+  const byCampus: ErkeActivity[] = filterErkeActivitiesByCampus(byKeyword, query.campusId);
+  return filterErkeActivitiesByStatus(byCampus, query.status, now);
+}
+
+export function applyErkeActivityQuery(activities: ErkeActivity[],
+  query: ErkeActivityQuery, now: number = Date.now()): ErkeActivity[] {
+  return sortErkeActivities(filterErkeActivitiesByQuery(activities, query, now), query.sort, now);
+}
+
 export function mergeErkeActivities(existing: ErkeActivity[], incoming: ErkeActivity[]): ErkeActivity[] {
   const result: ErkeActivity[] = existing.slice();
   for (const item of incoming) {

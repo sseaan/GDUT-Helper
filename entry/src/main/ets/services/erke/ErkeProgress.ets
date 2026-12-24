@@ -1,15 +1,23 @@
 import { currentTermCode } from '../jxfw/JxfwTerms';
 import {
   ErkeActivity,
+  ErkeDashboard,
   ErkeModuleProgress,
   ErkeModuleRule,
   ErkePeriodRecord
 } from './ErkeModels';
-import { formatErkeDateTime, formatErkePeriods, parseErkeDateTime } from './ErkeLogic';
+import {
+  erkeModuleProgressPercent,
+  formatErkeDateTime,
+  formatErkePeriods,
+  parseErkeDateTime
+} from './ErkeLogic';
 
 interface ErkeTermContext {
   schoolYear: number;
   term: number;
+  code: string;
+  academicStartYear: number;
 }
 
 interface ErkeSortEntry {
@@ -18,26 +26,27 @@ interface ErkeSortEntry {
   index: number;
 }
 
-function resolveCurrentTerm(entryYear: number): ErkeTermContext | null {
-  if (!Number.isFinite(entryYear) || entryYear <= 0) {
-    return null;
-  }
+function resolveCurrentTerm(entryYear: number,
+  allowMissingEntryYear: boolean = false): ErkeTermContext | null {
   const code: string = currentTermCode().trim();
   const match: RegExpExecArray | null = /^(\d{4})(01|02)$/.exec(code);
   if (match === null) {
     return null;
   }
   const startYear: number = Number.parseInt(match[1], 10);
-  if (!Number.isFinite(startYear) || startYear < entryYear) {
+  if (!Number.isFinite(startYear)) {
     return null;
   }
-  const schoolYear: number = startYear - entryYear + 1;
-  if (schoolYear <= 0) {
+  const schoolYear: number = Number.isFinite(entryYear) && entryYear > 0 &&
+    startYear >= entryYear ? startYear - entryYear + 1 : 0;
+  if (!allowMissingEntryYear && schoolYear <= 0) {
     return null;
   }
   return {
     schoolYear: schoolYear,
-    term: match[2] === '01' ? 1 : 2
+    term: match[2] === '01' ? 1 : 2,
+    code: code,
+    academicStartYear: startYear
   };
 }
 
@@ -132,21 +141,118 @@ function clonePeriodRecord(record: ErkePeriodRecord): ErkePeriodRecord {
   return copy;
 }
 
+/** 1 命中当前学期，0 可识别为其他学期，-1 无可用学期信息。 */
+function recordTermRelation(record: ErkePeriodRecord,
+  term: ErkeTermContext): number {
+  const termNumber: number = record.termNumber === 1 || record.termNumber === 2
+    ? record.termNumber : 0;
+  const ordinal: number = typeof record.schoolYearOrdinal === 'number' &&
+    Number.isInteger(record.schoolYearOrdinal) && record.schoolYearOrdinal > 0
+    ? record.schoolYearOrdinal : 0;
+  if (ordinal > 0 && termNumber > 0 && term.schoolYear > 0) {
+    return ordinal === term.schoolYear && termNumber === term.term ? 1 : 0;
+  }
+  const yearMatch: RegExpExecArray | null = typeof record.schoolYear === 'string'
+    ? /^(\d{4})/.exec(record.schoolYear.trim()) : null;
+  const startYear: number = yearMatch === null
+    ? 0 : Number.parseInt(yearMatch[1], 10);
+  if (startYear > 0 && termNumber > 0) {
+    return startYear === term.academicStartYear && termNumber === term.term ? 1 : 0;
+  }
+  const termId: string = typeof record.termId === 'string' ? record.termId.trim() : '';
+  if (/^\d{4}(01|02)$/.test(termId)) return termId === term.code ? 1 : 0;
+  return -1;
+}
+
 /**
- * 当前学期最低学时摘要。
+ * 当前学期全部有效学时：仅基于仪表盘已有明细，不读取累计字段、不依赖最低规则。
+ * 返回 null 表示无法判断/无可用数据，0 表示已确认的有效空学期。
+ */
+export function erkeCurrentTermPeriods(dashboard: ErkeDashboard | null): number | null {
+  if (dashboard === null || dashboard === undefined) return null;
+  const modules: ErkeModuleProgress[] = Array.isArray(dashboard.modules)
+    ? dashboard.modules : [];
+  const entryYear: number = dashboard.overview === null ||
+    dashboard.overview === undefined ? 0 : dashboard.overview.entryYear;
+  const term: ErkeTermContext | null = resolveCurrentTerm(entryYear, true);
+  if (term === null) return null;
+  let records: ErkePeriodRecord[] = Array.isArray(dashboard.periodRecords)
+    ? dashboard.periodRecords : [];
+  if (!records.some((record: ErkePeriodRecord) => record !== undefined &&
+    record !== null && recordTermRelation(record, term) >= 0)) {
+    let moduleRecords: ErkePeriodRecord[] = [];
+    for (const module of modules) {
+      if (module !== undefined && module !== null && Array.isArray(module.records)) {
+        moduleRecords = moduleRecords.concat(module.records);
+      }
+    }
+    if (!moduleRecords.some((record: ErkePeriodRecord) => record !== undefined &&
+      record !== null && recordTermRelation(record, term) >= 0)) {
+      return records.length === 0 && moduleRecords.length === 0 && modules.length > 0
+        ? 0 : null;
+    }
+    records = moduleRecords;
+  }
+  const seenIds: Set<number> = new Set<number>();
+  let identifiable: boolean = false;
+  let earned: number = 0;
+  for (const record of records) {
+    if (record === undefined || record === null) continue;
+    if (typeof record.id === 'number' && record.id > 0) {
+      if (seenIds.has(record.id)) continue;
+      seenIds.add(record.id);
+    }
+    const relation: number = recordTermRelation(record, term);
+    if (relation < 0) continue;
+    identifiable = true;
+    if (relation === 0 || record.isActive === false) continue;
+    if (typeof record.periods === 'number' && Number.isFinite(record.periods) &&
+      record.periods > 0) earned += record.periods;
+  }
+  return identifiable ? roundPeriods(earned) : null;
+}
+
+export interface ErkeTermProgress {
+  /** 是否已结合 entryYear/当前学期推断出当前学期（即使没有规则）。 */
+  resolved: boolean;
+  /** 当前学期是否存在有效最低学时规则。 */
+  hasRule: boolean;
+  /** 当前学期有效已获学时（两位小数）。 */
+  earned: number;
+  /** 当前学期最低学时（两位小数）。 */
+  required: number;
+  /** 距离最低学时差额，可为负。 */
+  gap: number;
+  /** 当前学期完成度 0–100；无规则时为 0，规则最低学时为 0 时视为已达标 100。 */
+  percent: number;
+}
+
+function emptyErkeTermProgress(resolved: boolean): ErkeTermProgress {
+  return {
+    resolved: resolved,
+    hasRule: false,
+    earned: 0,
+    required: 0,
+    gap: 0,
+    percent: 0
+  };
+}
+
+/**
+ * 计算当前学期最低学时数值进度，供摘要文案与进度条共用，不解析展示文案。
  *
  * 由 currentTermCode() 与模块上的 entryYear 推断当前学年序号/学期，
  * 只匹配本学期规则并累计同学期 is_active 明细；缺失信息不猜测。
  */
-export function erkeTermSummary(module: ErkeModuleProgress): string {
+export function erkeTermProgress(module: ErkeModuleProgress): ErkeTermProgress {
   const entryYear: number = module.entryYear === undefined ? 0 : module.entryYear;
   const term: ErkeTermContext | null = resolveCurrentTerm(entryYear);
   if (term === null) {
-    return '无法判断';
+    return emptyErkeTermProgress(false);
   }
   const rule: ErkeModuleRule | null = findTermRule(module.rules, term);
   if (rule === null) {
-    return '本学期无规则';
+    return emptyErkeTermProgress(true);
   }
   let earned: number = 0;
   const records: ErkePeriodRecord[] = module.records === undefined ? [] : module.records;
@@ -169,12 +275,77 @@ export function erkeTermSummary(module: ErkeModuleProgress): string {
   const earnedValue: number = roundPeriods(earned);
   const requiredValue: number = roundPeriods(rule.requiredPeriods);
   const gap: number = roundPeriods(requiredValue - earnedValue);
-  const earnedText: string = formatErkePeriods(earnedValue);
-  const requiredText: string = formatErkePeriods(requiredValue);
-  if (gap <= 0) {
+  const percent: number = requiredValue > 0
+    ? Math.max(0, Math.min(100, earnedValue / requiredValue * 100))
+    : 100;
+  return {
+    resolved: true,
+    hasRule: true,
+    earned: earnedValue,
+    required: requiredValue,
+    gap: gap,
+    percent: percent
+  };
+}
+
+/**
+ * 当前学期最低学时摘要。
+ */
+export function erkeTermSummary(module: ErkeModuleProgress): string {
+  const progress: ErkeTermProgress = erkeTermProgress(module);
+  if (!progress.resolved) {
+    return '无法判断';
+  }
+  if (!progress.hasRule) {
+    return '本学期无规则';
+  }
+  const earnedText: string = formatErkePeriods(progress.earned);
+  const requiredText: string = formatErkePeriods(progress.required);
+  if (progress.gap <= 0) {
     return `${earnedText} / ${requiredText} · 已达标`;
   }
-  return `${earnedText} / ${requiredText} · 差 ${formatErkePeriods(gap)} 学时`;
+  return `${earnedText} / ${requiredText} · 差 ${formatErkePeriods(progress.gap)} 学时`;
+}
+
+/**
+ * 进度条数值：优先当前学期已获/最低，无法得到本学期规则时回退模块整体进度。
+ */
+export function resolveErkeModuleProgressPercent(module: ErkeModuleProgress): number {
+  const term: ErkeTermProgress = erkeTermProgress(module);
+  if (term.hasRule) {
+    return term.percent;
+  }
+  return erkeModuleProgressPercent(module);
+}
+
+/**
+ * 模块展示名：去除首尾空白及末尾“活动”后缀，保留名称中间的活动；
+ * 仅含“活动”时保持原样，不改动原始模块/活动数据。
+ */
+export function erkeModuleDisplayName(name: string): string {
+  if (typeof name !== 'string') {
+    return '';
+  }
+  const trimmed: string = name.trim();
+  if (trimmed.length <= 2 || !trimmed.endsWith('活动')) {
+    return trimmed;
+  }
+  return trimmed.slice(0, trimmed.length - 2).trim();
+}
+
+/**
+ * 按三列将模块切分为网格行，保持原顺序与引用且不修改输入数组。
+ * 无模块返回空数组；最后一行不足三项时由界面补齐等宽占位。
+ */
+export function buildErkeModuleRows(modules: ErkeModuleProgress[]): ErkeModuleProgress[][] {
+  const rows: ErkeModuleProgress[][] = [];
+  if (!Array.isArray(modules) || modules.length === 0) {
+    return rows;
+  }
+  for (let index = 0; index < modules.length; index += 3) {
+    rows.push(modules.slice(index, index + 3));
+  }
+  return rows;
 }
 
 /**

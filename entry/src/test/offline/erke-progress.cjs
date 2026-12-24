@@ -379,6 +379,7 @@ const tests = [
     loader.mock('services/erke/ErkeAuthService', {
       ErkeAuthService: {
         async currentToken() { return 'test-token'; },
+        async savedAccount() { return 'test-user'; },
         releaseSession() {}
       }
     });
@@ -570,6 +571,161 @@ const tests = [
 
     const sorted = progress.sortErkePeriods(result, true);
     assert.deepEqual(sorted.map((item) => item.id), [2, 3, 4, 1, 5, 6]);
+  }],
+
+  ['二课模块展示名：去除末尾活动、保留中间活动与边界', async () => {
+    const progress = createLoader().load('services/erke/ErkeProgress');
+    const cases = [
+      ['双创实训活动', '双创实训'],
+      ['思想成长活动', '思想成长'],
+      ['实践公益活动', '实践公益'],
+      ['创新创业活动', '创新创业'],
+      ['文化艺术活动', '文化艺术'],
+      ['劳动教育活动', '劳动教育'],
+      [' 双创实训活动 ', '双创实训'],
+      ['双创活动策划活动', '双创活动策划'],
+      ['双创活动策划', '双创活动策划'],
+      ['双创实训活动宣讲', '双创实训活动宣讲'],
+      ['创新创业', '创新创业'],
+      ['活动', '活动'],
+      [' 活动 ', '活动'],
+      ['', ''],
+      ['  ', '']
+    ];
+    for (const [raw, expected] of cases) {
+      assert.equal(progress.erkeModuleDisplayName(raw), expected);
+    }
+    const module = {
+      id: 6, name: '双创实训活动', minPeriods: 0, maxPeriods: 0,
+      ratio: 0, maxCredit: 0, earnedPeriods: 0, records: []
+    };
+    assert.equal(progress.erkeModuleDisplayName(module.name), '双创实训');
+    assert.equal(module.name, '双创实训活动');
+  }],
+
+  ['二课模块网格：三列切分、非六项动态处理与输入不变', async () => {
+    const progress = createLoader().load('services/erke/ErkeProgress');
+    const make = (id) => ({
+      id: id, name: `模块${id}`, minPeriods: 0, maxPeriods: 0,
+      ratio: 0, maxCredit: 0, earnedPeriods: 0, records: []
+    });
+    const cases = [
+      [0, []], [1, [1]], [2, [2]], [5, [3, 2]], [6, [3, 3]], [7, [3, 3, 1]], [8, [3, 3, 2]]
+    ];
+    for (const [count, shape] of cases) {
+      const modules = Array.from({ length: count }, (_, index) => make(index + 1));
+      const rows = progress.buildErkeModuleRows(modules);
+      assert.deepEqual(rows.map((row) => row.length), shape);
+      assert.deepEqual(rows.flat().map((item) => item.id), modules.map((item) => item.id));
+      assert.ok(rows.flat().every((item, index) => item === modules[index]));
+      assert.equal(modules.length, count);
+    }
+  }],
+
+  ['二课模块进度数值：当前学期优先、边界与无规则回退', async () => {
+    const loader = createLoader();
+    const progress = loader.load('services/erke/ErkeProgress');
+    const term = currentTermInfo(loader);
+    const makeModule = (overrides) => ({
+      id: 1, name: '进度模块', minPeriods: 0, maxPeriods: 0, ratio: 0,
+      maxCredit: 0, earnedPeriods: 0, records: [], entryYear: term.startYear - 1,
+      rules: [{ schoolYear: 2, term: term.term, requiredPeriods: 3, optionalPeriods: null }],
+      ...(overrides || {})
+    });
+    const record = (periods, overrides) => makeRecord({
+      periods: periods, schoolYearOrdinal: 2, termNumber: term.term, isActive: true,
+      ...(overrides || {})
+    });
+
+    // 有本学期规则时优先规则数值，不因 minPeriods 整体达标而回退。
+    const partialModule = makeModule({
+      minPeriods: 10, earnedPeriods: 10,
+      records: [record(1.5), record(0.5), record(5, { isActive: false }),
+        record(5, { termNumber: term.term === 1 ? 2 : 1 })]
+    });
+    const partial = progress.erkeTermProgress(partialModule);
+    assert.deepEqual([partial.resolved, partial.hasRule, partial.earned,
+      partial.required, partial.gap], [true, true, 2, 3, 1]);
+    assert.ok(Math.abs(partial.percent - 200 / 3) < 1e-9);
+    assert.equal(progress.erkeTermSummary(partialModule), '2 / 3 · 差 1 学时');
+    assert.ok(Math.abs(progress.resolveErkeModuleProgressPercent(partialModule) - 200 / 3) < 1e-9);
+
+    const metModule = makeModule({
+      rules: [{ schoolYear: 2, term: term.term, requiredPeriods: 0.3 }],
+      records: [record(0.1), record(0.2)]
+    });
+    const met = progress.erkeTermProgress(metModule);
+    assert.deepEqual([met.earned, met.required, met.gap, met.percent], [0.3, 0.3, 0, 100]);
+    assert.equal(progress.erkeTermSummary(metModule), '0.3 / 0.3 · 已达标');
+
+    const exceededModule = makeModule({ records: [record(5)] });
+    assert.deepEqual([progress.erkeTermProgress(exceededModule).gap,
+      progress.resolveErkeModuleProgressPercent(exceededModule)], [-2, 100]);
+
+    const zeroModule = makeModule({
+      rules: [{ schoolYear: 2, term: term.term, requiredPeriods: 0 }],
+      records: [record(1.5)]
+    });
+    assert.equal(progress.resolveErkeModuleProgressPercent(zeroModule), 100);
+    assert.equal(progress.erkeTermSummary(zeroModule), '1.5 / 0 · 已达标');
+
+    const noRule = makeModule({ rules: [], minPeriods: 4, earnedPeriods: 1.5, ratio: 0.9 });
+    const noRuleTerm = progress.erkeTermProgress(noRule);
+    assert.deepEqual([noRuleTerm.resolved, noRuleTerm.hasRule,
+      progress.resolveErkeModuleProgressPercent(noRule)], [true, false, 37.5]);
+    assert.equal(progress.erkeTermSummary(noRule), '本学期无规则');
+    assert.equal(progress.resolveErkeModuleProgressPercent(
+      makeModule({ rules: [], minPeriods: 0, ratio: 0.25 })), 25);
+    assert.equal(progress.resolveErkeModuleProgressPercent(
+      makeModule({ rules: [], minPeriods: 0, ratio: 0 })), 0);
+
+    const unresolved = makeModule({ entryYear: undefined, minPeriods: 2, earnedPeriods: 1 });
+    const unresolvedTerm = progress.erkeTermProgress(unresolved);
+    assert.deepEqual([unresolvedTerm.resolved, unresolvedTerm.hasRule], [false, false]);
+    assert.equal(progress.erkeTermSummary(unresolved), '无法判断');
+    assert.equal(progress.resolveErkeModuleProgressPercent(unresolved), 50);
+  }],
+
+  ['二课本学期总学时：纯函数汇总有效明细、去重且不混加两套数据', async () => {
+    const loader = createLoader();
+    const progress = loader.load('services/erke/ErkeProgress');
+    const term = currentTermInfo(loader);
+    const entryYear = term.startYear - 1;
+    const otherCode = `${term.startYear - 2}${term.code.endsWith('01') ? '01' : '02'}`;
+    const record = (id, periods, extra) => makeRecord({ id, periods, termId: '',
+      schoolYear: '', termLabel: '', schoolYearOrdinal: 0, termNumber: 0, ...(extra || {}) });
+    const modules = (records) => [{ id: 1, name: '模块', minPeriods: 0,
+      maxPeriods: 0, ratio: 0, maxCredit: 0, earnedPeriods: 999, records, rules: [] }];
+    const byOrdinal = record(1, 1.5, { schoolYearOrdinal: 2,
+      termNumber: term.term, termId: otherCode });
+    const byYear = record(2, 1, { schoolYear: `${term.startYear}-${term.startYear + 1}`,
+      termNumber: term.term });
+    const byCode = record(3, 2.5, { termId: term.code });
+    const other = record(4, 4, { termId: otherCode });
+    const inactive = record(5, 8, { termId: term.code, isActive: false });
+    const unknown = record(6, 9, {});
+    const dashboard = {
+      overview: { entryYear, totalPeriods: 999 },
+      modules: modules([record(99, 100, { termId: term.code })]),
+      periodRecords: [byOrdinal, byYear, byCode, byCode, other, inactive],
+      fetchedAt: 1
+    };
+    assert.equal(progress.erkeCurrentTermPeriods(dashboard), 5);
+    // 有效学年/termId 不依赖 entryYear；明细可识别时不合并模块记录。
+    assert.equal(progress.erkeCurrentTermPeriods({ ...dashboard,
+      overview: { entryYear: 0 }, periodRecords: [byYear, byCode] }), 3.5);
+    assert.equal(progress.erkeCurrentTermPeriods({ ...dashboard,
+      periodRecords: [other], modules: modules([byCode]) }), 0);
+    // 明细无任何可识别学期信息时才回退模块记录。
+    assert.equal(progress.erkeCurrentTermPeriods({ ...dashboard,
+      periodRecords: [unknown], modules: modules([byCode]) }), 2.5);
+    assert.equal(progress.erkeCurrentTermPeriods({ overview: { entryYear },
+      modules: modules([]), periodRecords: [] }), 0);
+    assert.equal(progress.erkeCurrentTermPeriods(null), null);
+    assert.equal(progress.erkeCurrentTermPeriods({ overview: { entryYear },
+      modules: [], periodRecords: [] }), null);
+    assert.equal(progress.erkeCurrentTermPeriods({ overview: { entryYear },
+      modules: [], periodRecords: [unknown] }), null);
   }]
 ];
 
