@@ -8,7 +8,7 @@
 
 [![HarmonyOS NEXT](https://img.shields.io/badge/HarmonyOS-NEXT-0A59F7?logo=harmonyos&logoColor=white)](https://developer.huawei.com/consumer/cn/harmonyos/)
 [![API](https://img.shields.io/badge/API-26%2B-2FB89A)](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/)
-[![Version](https://img.shields.io/badge/version-1.2.3-black)](https://github.com/sseaan/GDUT-Helper/releases)
+[![Version](https://img.shields.io/badge/version-1.2.4-black)](https://github.com/sseaan/GDUT-Helper/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 [![Build unsigned HAP](https://github.com/sseaan/GDUT-Helper/actions/workflows/build-unsigned.yml/badge.svg)](https://github.com/sseaan/GDUT-Helper/actions/workflows/build-unsigned.yml)
 
@@ -16,7 +16,7 @@
 
 </div>
 
-工大助手通过学校统一认证同步课表和考试，导入后可离线查看。核心功能在手机上运行，只有可选的外部推送需要自建服务。
+工大助手通过学校统一认证同步课表和考试，导入后可离线查看。核心功能在手机上运行，只有可选的外部推送需要自建服务。成绩、门户与第二课堂的个人数据在进程内按账号隔离缓存 72 小时，支持手动刷新与失败保留旧值。
 
 ## 功能
 
@@ -24,9 +24,9 @@
 |---|---|
 | 今日与课表 | 今日、下一节课和本周概览，桌面卡片，手动课程，单周停课、调课、补课与授课内容编辑 |
 | 日历与提醒 | 月视图和周视图，考试与日程，系统日历同步，本地通知，单向同步到自建 CalDAV |
-| 校园 | 校园新闻、校园卡与校园网余额、空教室、体测、宿舍电费与月账单（Beta，默认关闭） |
+| 校园 | 校园新闻、校园卡与校园网余额、空教室、体测、成绩/第二课堂/教评/体测缓存指标、宿舍电费与月账单（Beta，默认关闭） |
 | 成绩与教师评价 | 成绩与 GPA，教务查询失败或成绩缺失时自动查办事大厅成绩单，问卷评分、快捷填充、单门或批量确认提交 |
-| 第二课堂 | 模块进度、学时明细、我的活动、活动广场与详情，加入本地日程。报名接口待核实，暂不发送报名请求 |
+| 第二课堂 | 模块进度网格与学时明细、我的活动、活动广场本地筛选与分页、活动详情、加入本地日程。报名接口待核实，暂不发送报名请求 |
 | 图书馆与扫码 | 查看借阅与可借额度，按书名、作者、索书号或 ISBN 查馆藏。在「我的」扫码可查 ISBN、打开链接或复制文本 |
 | 选课助手 | 搜索课程、查看节次、预检课表冲突、排队定时提交与结果通知。运行时需保持应用在前台，请遵守学校选课规定 |
 | 勤工俭学 | 手动排班、请假与撤销、工时和薪酬统计，导入 CSV、TSV 或 XLSX 排班，生成手工核对清单。云端报送暂未开放 |

@@ -819,7 +819,7 @@ export struct ProfilePage {
           SettingsRow({
             icon: $r('sys.symbol.info_circle'),
             label: '关于工大助手',
-            value: '1.2.3',
+            value: '1.2.4',
             showChevron: true,
             onTap: () => this.onOpenAbout()
           })
