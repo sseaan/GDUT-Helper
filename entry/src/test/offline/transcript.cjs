@@ -3834,7 +3834,27 @@ const tests = [
     } finally {
       restoreStorage();
     }
-  }]
+  }],
+  ['个人数据缓存：72 小时边界、非法与未来时间戳', async () => {
+    const loader = createLoader();
+    const cache = loader.load('common/PersonalDataCache');
+    const ttl = cache.PERSONAL_DATA_CACHE_TTL_MS;
+    assert.equal(ttl, 72 * 60 * 60 * 1000);
+    const now = 1800000000000;
+    assert.equal(cache.isRecentPersonalData(now, now), true);
+    assert.equal(cache.isRecentPersonalData(now - ttl + 1, now), true);
+    assert.equal(cache.isRecentPersonalData(now - ttl, now), false);
+    assert.equal(cache.isRecentPersonalData(now - ttl - 1, now), false);
+    assert.equal(cache.isRecentPersonalData(now + 1, now), false, '未来时间戳过期');
+    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      assert.equal(cache.isRecentPersonalData(bad, now), false, `非法时间戳 ${bad}`);
+    }
+    assert.equal(cache.isRecentPersonalData(now, Number.NaN), false);
+    assert.equal(cache.isRecentPersonalData(now, Number.POSITIVE_INFINITY), false);
+    const actualNow = Date.now();
+    assert.equal(cache.isRecentPersonalData(actualNow), true);
+    assert.equal(cache.isRecentPersonalData(actualNow - ttl), false);
+  }],
 ];
 
 module.exports = { tests };
