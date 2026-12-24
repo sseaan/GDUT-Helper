@@ -81,6 +81,18 @@ function makeActivity(overrides) {
   };
 }
 
+function makeOpenActivity(overrides) {
+  return makeActivity({
+    startTimeMs: cst(2099, 12, 20, 14, 0),
+    endTimeMs: cst(2099, 12, 20, 16, 0),
+    applyStartTimeMs: cst(2020, 12, 1, 8, 0),
+    applyEndTimeMs: cst(2099, 12, 19, 23, 59),
+    applyStatus: '报名中',
+    activityStatus: 'upcoming',
+    ...(overrides || {})
+  });
+}
+
 function createErkeSimulation() {
   const termFirst = {
     id: 202501, start_year: 2025, end_year: 2026,
@@ -1159,12 +1171,12 @@ const tests = [
       const squareCore = loadCore(squareEnv.loader);
       const squarePage1 = {
         items: [
-          makeActivity({ id: 1, campusId: 2 }),
-          makeActivity({ id: 2, campusId: 2 }),
-          makeActivity({ id: 3, campusId: 2 }),
-          makeActivity({ id: 4, campusId: 2 }),
-          makeActivity({ id: 5, campusId: 2 }),
-          makeActivity({ id: 6, campusId: 2 })
+          makeOpenActivity({ id: 1, campusId: 2 }),
+          makeOpenActivity({ id: 2, campusId: 2 }),
+          makeOpenActivity({ id: 3, campusId: 2 }),
+          makeOpenActivity({ id: 4, campusId: 2 }),
+          makeOpenActivity({ id: 5, campusId: 2 }),
+          makeOpenActivity({ id: 6, campusId: 2 })
         ],
         currentPage: 1,
         lastPage: 4,
@@ -1172,11 +1184,11 @@ const tests = [
       };
       const squarePage2 = {
         items: [
-          makeActivity({ id: 2, campusId: 2 }),
-          makeActivity({ id: 7, campusId: 2 }),
-          makeActivity({ id: 8, campusId: 2 }),
-          makeActivity({ id: 9, campusId: 2 }),
-          makeActivity({ id: 10, campusId: 2 })
+          makeOpenActivity({ id: 2, campusId: 2 }),
+          makeOpenActivity({ id: 7, campusId: 2 }),
+          makeOpenActivity({ id: 8, campusId: 2 }),
+          makeOpenActivity({ id: 9, campusId: 2 }),
+          makeOpenActivity({ id: 10, campusId: 2 })
         ],
         currentPage: 2,
         lastPage: 4,
@@ -1204,7 +1216,7 @@ const tests = [
       const maxCore = loadCore(maxEnv.loader);
       for (let page = 1; page <= 4; page++) {
         maxEnv.state.responses.push(ok({
-          items: [makeActivity({ id: page, campusId: 2 })],
+          items: [makeOpenActivity({ id: page, campusId: 2 })],
           currentPage: page,
           lastPage: 5,
           total: 5
@@ -1229,6 +1241,148 @@ const tests = [
       const again = await detailCore.service.ErkeService.loadDetail(9001);
       assert.equal(again.activity.id, 9001);
       assert.equal(detailEnv.state.requests.length, 1);
+    } finally {
+      appStorage.restore();
+    }
+  }],
+
+  ['二课广场筛选：本地按报名窗口/状态/校区/关键词/排序兜底', () => {
+    const loader = createLoader();
+    const logic = loader.load('services/erke/ErkeLogic');
+    const models = loader.load('services/erke/ErkeModels');
+    const now = cst(2026, 12, 24, 12, 0);
+    const activities = [
+      makeOpenActivity({
+        id: 101, name: '未来志愿讲座', host: '甲', campusId: 1, periods: 1.5,
+        startTimeMs: cst(2026, 12, 25, 14, 0), endTimeMs: cst(2026, 12, 25, 16, 0),
+        applyStartTimeMs: cst(2026, 12, 20, 8, 0), applyEndTimeMs: cst(2026, 12, 24, 20, 0)
+      }),
+      makeOpenActivity({
+        id: 102, name: '进行中志愿', host: '乙', campusId: 2, periods: 3,
+        startTimeMs: cst(2026, 12, 24, 9, 0), endTimeMs: cst(2026, 12, 24, 18, 0),
+        applyStartTimeMs: cst(2026, 12, 20, 8, 0), applyEndTimeMs: cst(2026, 12, 23, 20, 0),
+        applyStatus: '已报名', activityStatus: 'in_progress'
+      }),
+      makeOpenActivity({
+        id: 103, name: '已结束志愿', host: '丙', campusId: 1, periods: 2,
+        startTimeMs: cst(2026, 12, 20, 9, 0), endTimeMs: cst(2026, 12, 20, 12, 0),
+        applyStartTimeMs: cst(2026, 12, 10, 8, 0), applyEndTimeMs: cst(2026, 12, 19, 20, 0),
+        applyStatus: '已结束', activityStatus: 'finished'
+      }),
+      makeOpenActivity({
+        id: 104, name: '已截止已报名志愿', host: '丁', campusId: 1, periods: 4,
+        startTimeMs: cst(2026, 12, 27, 9, 0), endTimeMs: cst(2026, 12, 27, 12, 0),
+        applyStartTimeMs: cst(2026, 12, 20, 8, 0), applyEndTimeMs: cst(2026, 12, 23, 20, 0),
+        applyStatus: '已报名', isApplied: true
+      }),
+      makeOpenActivity({
+        id: 105, name: '名额已满报名中志愿', host: '戊', campusId: 2, periods: 2.5,
+        startTimeMs: cst(2026, 12, 26, 9, 0), endTimeMs: cst(2026, 12, 26, 12, 0),
+        applyStartTimeMs: cst(2026, 12, 20, 8, 0), applyEndTimeMs: cst(2026, 12, 26, 8, 0),
+        applyStatus: '已满', capacity: 10, enrolled: 10
+      }),
+      makeOpenActivity({
+        id: 106, name: '尚未开始报名志愿', host: '己', campusId: 1, periods: 1,
+        startTimeMs: cst(2026, 12, 28, 9, 0), endTimeMs: cst(2026, 12, 28, 12, 0),
+        applyStartTimeMs: cst(2026, 12, 26, 8, 0), applyEndTimeMs: cst(2026, 12, 27, 20, 0),
+        applyStatus: '未开始'
+      })
+    ];
+    const idsOf = (items) => items.map((item) => item.id);
+    assert.deepEqual(idsOf(logic.filterErkeActivitiesByStatus(
+      activities, models.ErkeActivityStatusFilter.APPLYING, now)), [101, 105]);
+    assert.deepEqual(idsOf(logic.filterErkeActivitiesByStatus(
+      activities, models.ErkeActivityStatusFilter.ONGOING, now)), [102]);
+    assert.deepEqual(idsOf(logic.filterErkeActivitiesByStatus(
+      activities, models.ErkeActivityStatusFilter.ENDED, now)), [103]);
+    const baseQuery = {
+      keyword: '', status: models.ErkeActivityStatusFilter.ALL,
+      sort: models.ErkeActivitySort.DEFAULT, campusId: 0, pageSize: 45
+    };
+    assert.deepEqual(idsOf(logic.applyErkeActivityQuery(activities, {
+      ...baseQuery, keyword: '讲座', status: models.ErkeActivityStatusFilter.APPLYING, campusId: 1
+    }, now)), [101]);
+    assert.deepEqual(idsOf(logic.applyErkeActivityQuery(activities, {
+      ...baseQuery, status: models.ErkeActivityStatusFilter.APPLYING, campusId: 2
+    }, now)), [105]);
+    assert.deepEqual(idsOf(logic.applyErkeActivityQuery(activities, {
+      ...baseQuery, sort: models.ErkeActivitySort.MOST_PERIODS
+    }, now)), [104, 102, 105, 103, 101, 106]);
+    assert.deepEqual(idsOf(logic.applyErkeActivityQuery(activities, {
+      ...baseQuery, sort: models.ErkeActivitySort.SOONEST
+    }, now)), [102, 101, 105, 104, 106, 103]);
+    assert.deepEqual(idsOf(logic.applyErkeActivityQuery(activities, {
+      ...baseQuery, sort: models.ErkeActivitySort.LATEST
+    }, now)), [101, 102, 103, 104, 105, 106]);
+  }],
+
+  ['二课广场本地筛选：服务端忽略参数时首屏按本地匹配翻页并保留原始分页', async () => {
+    const appStorage = installStorage();
+    try {
+      const env = createErkeEnv();
+      const core = loadCore(env.loader);
+      const query = {
+        keyword: '志愿', status: core.models.ErkeActivityStatusFilter.APPLYING,
+        sort: core.models.ErkeActivitySort.MOST_PERIODS, campusId: 2, pageSize: 45
+      };
+      const page1 = {
+        items: [
+          makeOpenActivity({ id: 201, name: '未来志愿A', campusId: 2, periods: 1 }),
+          makeOpenActivity({ id: 202, name: '未来讲座B', campusId: 2, periods: 5 }),
+          makeOpenActivity({ id: 203, name: '未来志愿C', campusId: 1, periods: 4 }),
+          makeOpenActivity({
+            id: 204, name: '未来志愿D', campusId: 2, periods: 2,
+            applyEndTimeMs: cst(2020, 1, 1, 0, 0)
+          })
+        ],
+        currentPage: 1, lastPage: 3, total: 120
+      };
+      const page2 = {
+        items: [
+          makeOpenActivity({ id: 205, name: '未来志愿E', campusId: 2, periods: 3 }),
+          makeOpenActivity({ id: 206, name: '未来志愿F', campusId: 2, periods: 2.5 }),
+          makeOpenActivity({ id: 201, name: '未来志愿A', campusId: 2, periods: 1 })
+        ],
+        currentPage: 2, lastPage: 3, total: 120
+      };
+      const page3 = {
+        items: [
+          makeOpenActivity({ id: 207, name: '未来志愿G', campusId: 2, periods: 2 })
+        ],
+        currentPage: 3, lastPage: 3, total: 120
+      };
+      env.state.responses.push(ok(page1), ok(page2), ok(page3));
+      const firstScreen = await core.service.ErkeService.loadSquareFirstScreen(query);
+      assert.equal(env.state.requests.length, 3);
+      assert.equal(env.state.requests[0].url,
+        'https://erke.gdut.edu.cn/api/student/activity?page=1&pageSize=45&keyword=%E5%BF%97%E6%84%BF&status=1&sortType=3&campusId=2');
+      assert.equal(env.state.requests[1].url.includes('page=2'), true);
+      assert.equal(env.state.requests[2].url.includes('page=3'), true);
+      // 服务层保留合并后的原始 items（含其它校区/关键词/已截止项），供页面动态校区菜单和统一筛选排序。
+      assert.deepEqual(firstScreen.items.map((item) => item.id),
+        [201, 202, 203, 204, 205, 206, 207]);
+      assert.equal(firstScreen.currentPage, 3);
+      assert.equal(firstScreen.lastPage, 3);
+      assert.equal(firstScreen.total, 120);
+      const visible = core.logic.applyErkeActivityQuery(
+        firstScreen.items, query, cst(2026, 12, 24, 12, 0));
+      assert.deepEqual(visible.map((item) => item.id), [205, 206, 207, 201]);
+
+      const rawEnv = createErkeEnv();
+      const rawCore = loadCore(rawEnv.loader);
+      rawEnv.state.responses.push(ok({
+        items: [
+          makeOpenActivity({ id: 301, name: '无关活动', campusId: 1, periods: 9 }),
+          makeOpenActivity({ id: 302, name: '未来志愿H', campusId: 2, periods: 8 })
+        ],
+        currentPage: 2, lastPage: 5, total: 77
+      }));
+      const rawPage = await rawCore.service.ErkeService.loadSquare(query, 2);
+      assert.equal(rawEnv.state.requests[0].url.includes('page=2'), true);
+      assert.deepEqual(rawPage.items.map((item) => item.id), [301, 302]);
+      assert.equal(rawPage.currentPage, 2);
+      assert.equal(rawPage.lastPage, 5);
+      assert.equal(rawPage.total, 77);
     } finally {
       appStorage.restore();
     }
@@ -1749,6 +1903,273 @@ const tests = [
       '报名未开始');
   }],
 
+  ['二课个人缓存：72 小时跨页面复用、分页/学时补全、过期刷新与失败不续期', async () => {
+    const appStorage = installStorage();
+    const originalNow = Date.now;
+    let now = Date.UTC(2025, 0, 1, 0, 0, 0);
+    Date.now = () => now;
+    try {
+      const env = createErkeEnv();
+      const core = loadCore(env.loader);
+      const overview = JSON.parse(fixture('erke-overview.sample.json')).result;
+      const modules = JSON.parse(fixture('erke-modules.sample.json')).result;
+      const page1 = JSON.parse(fixture('erke-activities.sample.json')).result;
+      const page2 = {
+        items: [Object.assign({}, page1.items[0], { id: 9003, name: '测试活动三' })],
+        currentPage: 2,
+        lastPage: 2,
+        total: 3
+      };
+      env.state.responses.push(
+        ok(overview), ok(modules), ok(modules.periods), ok(page1), ok(page2));
+      const firstDashboard = await core.service.ErkeService.loadDashboard(true);
+      assert.equal(firstDashboard.fetchedAt, now);
+      assert.equal(env.state.loginCalls.length, 1);
+      const firstPage = await core.service.ErkeService.loadMyActivities(1, 45);
+      const secondPage = await core.service.ErkeService.loadMyActivities(2, 45);
+      assert.equal(firstPage.items.length, 2);
+      assert.equal(secondPage.items[0].id, 9003);
+      assert.equal(env.state.requests.length, 5);
+      assert.equal(env.state.loginCalls.length, 1);
+
+      // release 释放 token/详情但保留个人缓存；同账号重进不认证、不请求。
+      core.service.ErkeService.release();
+      assert.equal(core.session.ErkeSession.isLoggedIn(), false);
+      assert.equal(core.service.ErkeService.cachedDashboard(), null);
+      now += 72 * 60 * 60 * 1000 - 1;
+      const cachedDashboard = await core.service.ErkeService.loadDashboard(false);
+      assert.equal(cachedDashboard.fetchedAt, firstDashboard.fetchedAt);
+      assert.equal(cachedDashboard.overview.studentName, '测试学生');
+      const cachedPage1 = await core.service.ErkeService.loadMyActivities(1, 45);
+      const cachedPage2 = await core.service.ErkeService.loadMyActivities(2, 45);
+      assert.equal(cachedPage1.items.length, 2);
+      assert.equal(cachedPage2.items[0].id, 9003);
+      assert.equal(env.state.loginCalls.length, 1);
+      assert.equal(env.state.requests.length, 5);
+      const progress = env.loader.load('services/erke/ErkeProgress');
+      const enriched = progress.withErkeActivityTimes(
+        cachedDashboard.periodRecords, cachedPage1.items);
+      assert.equal(enriched[0].activityTimeText, '2025-12-20 14:00');
+
+      // 过期后失败保留旧快照且不续期；下次自动访问仍重试。
+      now += 2;
+      env.state.responses.push({ reject: 'socket closed' });
+      await assert.rejects(
+        core.service.ErkeService.loadDashboard(false),
+        (error) => error instanceof core.models.ErkeError &&
+          error.kind === core.models.ErkeErrorKind.NETWORK);
+      const staleDashboard = await core.service.ErkeService.cachedDashboardSnapshot();
+      assert.ok(staleDashboard !== null);
+      assert.equal(staleDashboard.fetchedAt, firstDashboard.fetchedAt);
+      const requestsAfterFailure = env.state.requests.length;
+      const loginAfterFailure = env.state.loginCalls.length;
+      assert.equal(loginAfterFailure, 2);
+      env.state.responses.push(ok(overview), ok(modules), ok(modules.periods));
+      const refreshed = await core.service.ErkeService.loadDashboard(false);
+      assert.equal(refreshed.fetchedAt, now);
+      assert.equal(env.state.requests.length, requestsAfterFailure + 3);
+      assert.equal(env.state.loginCalls.length, loginAfterFailure);
+
+      // 手动刷新在有效期内仍强制拉取。
+      env.state.responses.push(ok(overview), ok(modules), ok(modules.periods));
+      const forced = await core.service.ErkeService.loadDashboard(true);
+      assert.equal(forced.fetchedAt, now);
+      assert.equal(env.state.requests.length, requestsAfterFailure + 6);
+
+      // 我的活动同样过期失败保留旧值、过期成功更新；强制刷新使后续页缓存失效。
+      now += 72 * 60 * 60 * 1000 + 1;
+      env.state.responses.push({ reject: 'socket closed' });
+      await assert.rejects(
+        core.service.ErkeService.loadMyActivities(1, 45),
+        (error) => error instanceof core.models.ErkeError &&
+          error.kind === core.models.ErkeErrorKind.NETWORK);
+      const stalePage = await core.service.ErkeService.cachedMyActivities(1, 45);
+      assert.ok(stalePage !== null);
+      assert.equal(stalePage.items.length, 2);
+      const pageRequestsBefore = env.state.requests.length;
+      env.state.responses.push(ok({
+        items: [Object.assign({}, page1.items[0], { name: '新首屏活动' })],
+        currentPage: 1,
+        lastPage: 3,
+        total: 3
+      }));
+      const refreshedPage = await core.service.ErkeService.loadMyActivities(1, 45);
+      assert.equal(refreshedPage.items[0].name, '新首屏活动');
+      assert.equal(env.state.requests.length, pageRequestsBefore + 1);
+      const freshPageCached = await core.service.ErkeService.loadMyActivities(1, 45);
+      assert.equal(freshPageCached.items[0].name, '新首屏活动');
+      assert.equal(env.state.requests.length, pageRequestsBefore + 1);
+      env.state.responses.push(ok({
+        items: [Object.assign({}, page1.items[0], { name: '强制刷新活动' })],
+        currentPage: 1,
+        lastPage: 1,
+        total: 1
+      }));
+      const forcedPage = await core.service.ErkeService.loadMyActivities(1, 45, true);
+      assert.equal(forcedPage.items[0].name, '强制刷新活动');
+      assert.equal(env.state.requests.length, pageRequestsBefore + 2);
+      env.state.responses.push(ok({
+        items: [Object.assign({}, page1.items[0], { id: 9004, name: '新第二页' })],
+        currentPage: 2,
+        lastPage: 2,
+        total: 2
+      }));
+      const pagedAgain = await core.service.ErkeService.loadMyActivities(2, 45);
+      assert.equal(pagedAgain.items[0].id, 9004);
+      assert.equal(env.state.requests.length, pageRequestsBefore + 3);
+    } finally {
+      Date.now = originalNow;
+      appStorage.restore();
+    }
+  }],
+
+  ['二课个人缓存归属：快照校验已存账号、换号/登出/Jxfw 世代失效', async () => {
+    const appStorage = installStorage();
+    try {
+      const env = createErkeEnv();
+      const core = loadCore(env.loader);
+      const overview = JSON.parse(fixture('erke-overview.sample.json')).result;
+      const modules = JSON.parse(fixture('erke-modules.sample.json')).result;
+      const page1 = JSON.parse(fixture('erke-activities.sample.json')).result;
+      env.state.responses.push(ok(overview), ok(modules), ok(modules.periods), ok(page1));
+      await core.service.ErkeService.loadDashboard(true);
+      await core.service.ErkeService.loadMyActivities(1, 45);
+
+      env.state.credentials = { username: 'test-user-2', password: 'test-password-2' };
+      assert.equal(await core.service.ErkeService.cachedDashboardSnapshot(), null);
+      assert.equal(await core.service.ErkeService.cachedMyActivities(1, 45), null);
+      env.state.responses.push(
+        ok({
+          studentName: '测试学生2',
+          campusId: 3,
+          entryYear: 2024,
+          status: '在读',
+          collegeName: '',
+          majorName: '',
+          yearLimit: 4,
+          totalPeriods: 1,
+          activitiesCount: 1,
+          labourPeriods: 0,
+          canUseLabour: false
+        }),
+        ok({ modules: [], periods: [] }),
+        ok([]),
+        ok(page1)
+      );
+      const second = await core.service.ErkeService.loadDashboard(false);
+      assert.equal(second.overview.studentName, '测试学生2');
+      assert.equal(env.state.loginCalls.length, 2);
+      const secondPage = await core.service.ErkeService.loadMyActivities(1, 45);
+      assert.equal(secondPage.items.length, 2);
+      assert.equal(env.state.requests.length, 8);
+
+      env.state.credentials = null;
+      assert.equal(await core.service.ErkeService.cachedDashboardSnapshot(), null);
+      assert.equal(await core.service.ErkeService.cachedMyActivities(1, 45), null);
+      await assert.rejects(
+        core.service.ErkeService.loadDashboard(false),
+        (error) => error instanceof core.models.ErkeError &&
+          error.kind === core.models.ErkeErrorKind.CREDENTIALS);
+      assert.equal(env.state.loginCalls.length, 2);
+      assert.equal(env.state.requests.length, 8);
+
+      env.state.credentials = { username: 'test-user-1', password: 'test-password-1' };
+      env.state.responses.push(ok(overview), ok(modules), ok(modules.periods));
+      await core.service.ErkeService.loadDashboard(false);
+      assert.equal(env.state.loginCalls.length, 3);
+      assert.equal(env.state.requests.length, 11);
+
+      // 页面已销毁时登出/换号通过 Jxfw 世代变化使旧缓存失效。
+      const jxfw = env.loader.load('services/jxfw/JxfwSession').JxfwSession;
+      const beforeEpoch = jxfw.epoch();
+      jxfw.clear();
+      assert.equal(jxfw.epoch(), beforeEpoch + 1);
+      assert.equal(await core.service.ErkeService.cachedDashboardSnapshot(), null);
+      assert.equal(await core.service.ErkeService.cachedMyActivities(1, 45), null);
+      env.state.responses.push(ok(overview), ok(modules), ok(modules.periods));
+      const afterEpoch = await core.service.ErkeService.loadDashboard(false);
+      assert.equal(afterEpoch.overview.studentName, '测试学生');
+      assert.equal(env.state.requests.length, 14);
+    } finally {
+      appStorage.restore();
+    }
+  }],
+
+  ['二课个人缓存竞态：读取凭据期间 release 不重启认证，并发刷新不误杀', async () => {
+    const appStorage = installStorage();
+    try {
+      // release 发生在读取已存账号 await 期间：不得继续启动登录/请求。
+      const env = createErkeEnv();
+      let releaseCred = null;
+      const credGate = new Promise((resolve) => { releaseCred = resolve; });
+      let loads = 0;
+      env.loader.mock('services/jxfw/CredentialsStore', {
+        CredentialsStore: {
+          async load() {
+            loads++;
+            if (loads === 1) {
+              await credGate;
+            }
+            return env.state.credentials;
+          },
+          async save() {},
+          async clear() {}
+        },
+        SavedCredentials: class SavedCredentials {}
+      });
+      const core = loadCore(env.loader);
+      const pending = settle(core.service.ErkeService.loadDashboard(false));
+      await waitUntil(() => loads === 1, '凭据读取开始');
+      core.service.ErkeService.release();
+      releaseCred();
+      const outcome = await pending;
+      assert.equal(outcome.ok, false);
+      assert.ok(outcome.error instanceof core.models.ErkeError);
+      assert.equal(outcome.error.kind, core.models.ErkeErrorKind.SESSION);
+      assert.equal(env.state.loginCalls.length, 0);
+      assert.equal(env.state.requests.length, 0);
+
+      // 同账号页面重进后，仪表盘与我的活动并发刷新共享首次登录，不因会话修订变化误杀。
+      const concurrentEnv = createErkeEnv();
+      const overview = JSON.parse(fixture('erke-overview.sample.json')).result;
+      const modules = JSON.parse(fixture('erke-modules.sample.json')).result;
+      const page1 = JSON.parse(fixture('erke-activities.sample.json')).result;
+      concurrentEnv.state.responses.push(
+        ok(overview), ok(modules), ok(modules.periods), ok(page1));
+      let secondCred = null;
+      const secondGate = new Promise((resolve) => { secondCred = resolve; });
+      let credIndex = 0;
+      concurrentEnv.loader.mock('services/jxfw/CredentialsStore', {
+        CredentialsStore: {
+          load() {
+            credIndex++;
+            if (credIndex === 2) {
+              return secondGate.then(() => concurrentEnv.state.credentials);
+            }
+            return Promise.resolve(concurrentEnv.state.credentials);
+          },
+          async save() {},
+          async clear() {}
+        },
+        SavedCredentials: class SavedCredentials {}
+      });
+      const concurrentCore = loadCore(concurrentEnv.loader);
+      const dashboardPending =
+        settle(concurrentCore.service.ErkeService.loadDashboard(false));
+      const myPending =
+        settle(concurrentCore.service.ErkeService.loadMyActivities(1, 45));
+      await waitUntil(() => concurrentEnv.state.requests.length >= 1, '仪表盘首次认证开始请求');
+      secondCred();
+      const [dashboardOutcome, myOutcome] = await Promise.all([dashboardPending, myPending]);
+      assert.equal(dashboardOutcome.ok, true);
+      assert.equal(myOutcome.ok, true);
+      assert.equal(concurrentEnv.state.loginCalls.length, 1);
+      assert.equal(concurrentEnv.state.requests.length, 4);
+    } finally {
+      appStorage.restore();
+    }
+  }],
+
   ['二课入口与路由：二课/体测服务卡片交换与 Index 路由注入', async () => {
     const campusSource = fs.readFileSync(
       path.join(MAIN_ETS, 'pages/campus/CampusPage.ets'), 'utf8');
@@ -1789,6 +2210,7 @@ const tests = [
     assert.ok(moreCall.includes("onOpenPhysical: () => this.stack.pushPathByName('physical', null)"));
     assert.equal(moreCall.includes('onOpenErke'), false);
   }]
+
 ];
 
 if (require.main === module) {

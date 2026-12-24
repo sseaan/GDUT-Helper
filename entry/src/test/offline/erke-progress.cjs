@@ -726,6 +726,65 @@ const tests = [
       modules: [], periodRecords: [] }), null);
     assert.equal(progress.erkeCurrentTermPeriods({ overview: { entryYear },
       modules: [], periodRecords: [unknown] }), null);
+  }],
+
+  ['二课入口卡片总学时：仅读同账号快照、不联网不换令牌', async () => {
+    const loader = createLoader();
+    const term = currentTermInfo(loader);
+    const otherCode = `${term.startYear - 2}${term.code.endsWith('01') ? '01' : '02'}`;
+    const state = { requests: 0, tokens: 0, account: 'card-user-1', revision: 1, dashboard: null };
+    const dashboard = (records) => ({ overview: { entryYear: term.startYear - 1,
+      totalPeriods: 99 }, modules: [], periodRecords: records, fetchedAt: Date.now() });
+    loader.provide('@kit.AbilityKit', { common: {} });
+    loader.mock('data/TimetableRepository', { TimetableRepository: {
+      async getCurrentSemester() { return null; }, async listEvents() { return []; },
+      async getEvent() { return null; }, async upsertEvent() {}
+    } });
+    loader.mock('state/TimetableState', { TimetableState: { bump() {} } });
+    loader.mock('services/erke/ErkeAuthService', { ErkeAuthService: {
+      async savedAccount() { return state.account; },
+      async currentToken() { state.tokens++; return 'card-token'; },
+      releaseSession() {}
+    } });
+    loader.mock('services/erke/ErkeSession', { ErkeSession: {
+      getAccount() { return state.account; }, getRevision() { return state.revision; },
+      isLoggedIn() { return true; }, getToken() { return 'card-token'; }
+    } });
+    const fetch = () => {
+      state.requests++;
+      return { overview: state.dashboard.overview,
+        result: { modules: state.dashboard.modules, periodRecords: state.dashboard.periodRecords },
+        periodRecords: state.dashboard.periodRecords };
+    };
+    loader.mock('services/erke/ErkeClient', { ErkeClient: class {
+      async fetchOverview() { return fetch().overview; }
+      async fetchDashboardModules() { return fetch().result; }
+      async fetchPeriodRecords() { return fetch().periodRecords; }
+    } });
+    const service = loader.load('services/erke/ErkeService');
+    const expectCard = async (expected) => {
+      assert.equal(await service.ErkeService.cardTermPeriods(), expected);
+      assert.deepEqual([state.requests, state.tokens], [0, 0]);
+    };
+    const cardRecord = (id, periods, termId) => makeRecord({ id, periods, termId,
+      schoolYear: '', termLabel: '', schoolYearOrdinal: 0, termNumber: 0 });
+    const load = async (records) => {
+      state.dashboard = dashboard(records);
+      await service.ErkeService.loadDashboard(true);
+      state.requests = 0;
+      state.tokens = 0;
+    };
+    await expectCard('--');
+    await load([cardRecord(501, 1.5, term.code)]);
+    await expectCard('1.5 学时');
+    const cached = await service.ErkeService.cachedDashboardSnapshot();
+    cached.fetchedAt = Date.now() - 100 * 60 * 60 * 1000;
+    await expectCard('1.5 学时');
+    await load([cardRecord(502, 9, otherCode)]);
+    await expectCard('0 学时');
+    state.account = 'card-user-2';
+    state.revision = 2;
+    await expectCard('--');
   }]
 ];
 

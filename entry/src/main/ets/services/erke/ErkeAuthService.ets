@@ -52,6 +52,15 @@ export class ErkeAuthService {
     return saved !== null && saved.username.trim().length > 0 && saved.password.length > 0;
   }
 
+  /** 仅读取本机已保存的统一认证账号名（不发起网络请求）。 */
+  static async savedAccount(): Promise<string> {
+    const saved: SavedCredentials | null = await ErkeAuthService.loadSaved();
+    if (!ErkeAuthService.validSaved(saved) || saved === null) {
+      return '';
+    }
+    return accountKey(saved.username);
+  }
+
   private static pendingFor(account: string): boolean {
     return ErkeAuthService.loginRunning !== null &&
       ErkeAuthService.loginRunningAccount === account;
