@@ -335,6 +335,10 @@ export struct EvaluationPage {
         this.adoptLiveSession();
       }
       this.items = loaded.filter((item: EvalItem) => this.isActiveTermItem(item));
+      const progressAccount: string = JxfwSession.getUsername().trim().length > 0
+        ? JxfwSession.getUsername().trim() : account;
+      EvaluationService.recordCardProgress(progressAccount, this.term,
+        this.doneCount(), this.items.length);
       this.fetchedAt = this.formatTime(Date.now());
       this.handleInitialCourse();
       if (manual && this.items.length > 0) {

@@ -1,6 +1,9 @@
 import { common } from '@kit.AbilityKit';
 import { AppTheme } from '../../common/Theme';
+import { CampusServiceCard } from '../../components/CampusServiceCard';
 import { NewsFeedCard, NewsHeroCard } from '../../components/NewsCards';
+import { ErkeService } from '../../services/erke/ErkeService';
+import { GradeService } from '../../services/grades/GradeService';
 import {
   PortalError,
   PortalNewsItem,
@@ -22,19 +25,88 @@ export struct CampusPage {
   onOpenCampusNews: () => void = () => {};
   onOpenNewsArticle: (url: string) => void = () => {};
 
+  @Prop @Watch('onVisibleChange') visible: boolean = false;
   @StorageLink('campusNewsEnabled') campusNewsEnabled: boolean = true;
   @StorageLink('jxfwSessionRevision') @Watch('onSessionRevision') sessionRevision: number = 0;
   @State news: PortalNewsPreview | null = null;
   @State newsLoading: boolean = false;
   @State loggedIn: boolean = false;
   @State newsError: string = '';
+  @State gpa: string = '--';
+  @State erkePeriods: string = '--';
+  private metricSeq: number = 0;
 
   aboutToAppear(): void {
     this.loadNews(false);
+    if (this.visible) {
+      this.loadCardMetrics();
+    }
+  }
+
+  private onVisibleChange(): void {
+    if (this.visible) {
+      this.loadCardMetrics();
+    } else {
+      this.metricSeq++;
+    }
   }
 
   private onSessionRevision(): void {
     this.loadNews(true);
+    this.resetCardMetrics();
+    if (this.visible) {
+      this.loadCardMetrics();
+    }
+  }
+
+  private resetCardMetrics(): void {
+    this.metricSeq++;
+    this.gpa = '--';
+    this.erkePeriods = '--';
+  }
+
+  private loadCardMetrics(): void {
+    if (!this.visible) {
+      this.metricSeq++;
+      return;
+    }
+    const seq: number = ++this.metricSeq;
+    const epoch: number = JxfwSession.epoch();
+    const account: string = JxfwSession.getUsername().trim();
+    this.loadGpaCard(seq, epoch, account);
+    this.loadErkeCard(seq, epoch, account);
+  }
+
+  private cardResultCurrent(seq: number, epoch: number, account: string): boolean {
+    return this.visible && this.metricSeq === seq &&
+      JxfwSession.epoch() === epoch &&
+      JxfwSession.getUsername().trim() === account;
+  }
+
+  private async loadGpaCard(seq: number, epoch: number, account: string): Promise<void> {
+    let value: string = '--';
+    try {
+      value = await GradeService.cardGpa(this.context());
+    } catch (error) {
+      value = '--';
+    }
+    if (!this.cardResultCurrent(seq, epoch, account)) {
+      return;
+    }
+    this.gpa = value;
+  }
+
+  private async loadErkeCard(seq: number, epoch: number, account: string): Promise<void> {
+    let value: string = '--';
+    try {
+      value = await ErkeService.cardTermPeriods();
+    } catch (error) {
+      value = '--';
+    }
+    if (!this.cardResultCurrent(seq, epoch, account)) {
+      return;
+    }
+    this.erkePeriods = value;
   }
 
   private context(): common.UIAbilityContext {
@@ -189,21 +261,25 @@ export struct CampusPage {
 
         Row({ space: AppTheme.SPACE_MD }) {
           Column() {
-            this.serviceCard(
-              $r('sys.symbol.doc_plaintext'),
-              $r('app.string.campus_grades'),
-              $r('app.string.campus_grades_desc'),
-              () => this.onOpenGrades()
-            )
+            CampusServiceCard({
+              icon: $r('sys.symbol.doc_plaintext'),
+              title: $r('app.string.campus_grades'),
+              desc: $r('app.string.campus_grades_desc'),
+              metric: this.gpa,
+              metricLabel: '加权均绩',
+              onOpen: () => this.onOpenGrades()
+            })
           }
           .layoutWeight(1)
           Column() {
-            this.serviceCard(
-              $r('sys.symbol.star_rosette'),
-              $r('app.string.campus_erke'),
-              $r('app.string.campus_erke_desc'),
-              () => this.onOpenErke()
-            )
+            CampusServiceCard({
+              icon: $r('sys.symbol.star_rosette'),
+              title: $r('app.string.campus_erke'),
+              desc: $r('app.string.campus_erke_desc'),
+              metric: this.erkePeriods,
+              metricLabel: '本学期',
+              onOpen: () => this.onOpenErke()
+            })
           }
           .layoutWeight(1)
         }

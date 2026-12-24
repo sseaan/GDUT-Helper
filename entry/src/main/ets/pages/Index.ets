@@ -333,6 +333,7 @@ struct Index {
 
         TabContent() {
           CampusPage({
+            visible: this.pageVisible && this.navBarVisible && this.currentTab === 3,
             onOpenClassroom: () => this.stack.pushPathByName('classroom', null),
             onOpenGrades: () => this.stack.pushPathByName('grades', null),
             onOpenErke: () => this.stack.pushPathByName('erke', null),

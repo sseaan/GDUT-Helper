@@ -19,6 +19,32 @@ export class TzcsCacheService {
     }
   }
 
+  /** Read the latest cached physical-test total for the campus card, without network or writes. */
+  static async cardScore(context: common.Context): Promise<string> {
+    const cache: TzcsCache | null = await TzcsCacheService.load(context);
+    if (cache === null || !Array.isArray(cache.reports) || cache.reports.length === 0) {
+      return '--';
+    }
+    let latest: TzcsReport | null = null;
+    for (const report of cache.reports) {
+      if (report === null || typeof report !== 'object' ||
+        typeof report.year !== 'number' || !Number.isFinite(report.year)) {
+        continue;
+      }
+      if (latest === null || report.year > latest.year) {
+        latest = report;
+      }
+    }
+    if (latest === null || typeof latest.totalScore !== 'string') {
+      return '--';
+    }
+    const value: string = latest.totalScore.trim().replace(/[\s分]+$/, '').trim();
+    if (value.length === 0 || value === '—' || value === '-' || value === '--') {
+      return '--';
+    }
+    return `${value} 分`;
+  }
+
   static async clear(context: common.Context): Promise<void> {
     try {
       const store = await preferences.getPreferences(context, STORE_NAME);

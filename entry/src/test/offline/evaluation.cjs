@@ -1740,6 +1740,61 @@ var finished = JSON.parse ( '${escaped}' );
       error && error.kind === 'SESSION');
   }],
 
+  ['教评卡片：只读同账号当前学期内存进度，不发起请求', async () => {
+    const loader = pureLoader();
+    let httpConstructed = 0;
+    loader.mock('services/evaluation/EvaluationClient', {
+      EvaluationHttpClient: class {
+        constructor() { httpConstructed++; }
+      }
+    });
+    const previous = global.AppStorage;
+    const store = new Map();
+    global.AppStorage = {
+      get(key) { return store.get(key); },
+      setOrCreate(key, value) { store.set(key, value); }
+    };
+    try {
+      const { JxfwSession } = loader.load('services/jxfw/JxfwSession');
+      const { currentTermCode, shiftTermCode } = loader.load('services/jxfw/JxfwTerms');
+      const { EvaluationService } = loader.load('services/evaluation/EvaluationService');
+      const term = currentTermCode();
+      assert.equal(await EvaluationService.cardProgress(), '--');
+      JxfwSession.setCookie('JSESSIONID=a', 'account-a');
+      assert.equal(await EvaluationService.cardProgress(), '--');
+
+      EvaluationService.recordCardProgress('account-a', term, 3, 8);
+      assert.equal(await EvaluationService.cardProgress(), '3/8');
+      EvaluationService.recordCardProgress('account-a', term, 0, 0);
+      assert.equal(await EvaluationService.cardProgress(), '0/0');
+
+      EvaluationService.recordCardProgress('account-a', shiftTermCode(term, 1), 9, 9);
+      assert.equal(await EvaluationService.cardProgress(), '0/0');
+      EvaluationService.recordCardProgress('account-a', term, 4, 8);
+      assert.equal(await EvaluationService.cardProgress(), '4/8');
+      EvaluationService.recordCardProgress('account-a', term, 5, 8);
+      assert.equal(await EvaluationService.cardProgress(), '5/8');
+
+      JxfwSession.setCookie('JSESSIONID=b', 'account-b');
+      assert.equal(await EvaluationService.cardProgress(), '--');
+      EvaluationService.recordCardProgress('account-b', term, 1, 2);
+      assert.equal(await EvaluationService.cardProgress(), '1/2');
+      JxfwSession.setCookie('JSESSIONID=a2', 'account-a');
+      assert.equal(await EvaluationService.cardProgress(), '5/8');
+
+      EvaluationService.recordCardProgress('', term, 1, 1);
+      EvaluationService.recordCardProgress('account-a', '', 1, 1);
+      assert.equal(await EvaluationService.cardProgress(), '5/8');
+      assert.equal(httpConstructed, 0);
+    } finally {
+      if (previous === undefined) {
+        delete global.AppStorage;
+      } else {
+        global.AppStorage = previous;
+      }
+    }
+  }],
+
   ['教评 HTTP：loadItems 拉取 getTeaDataList 后 GET teaList 覆盖本人已评状态', async () => {
     const env = createHttpEnv(async (call) => {
       if (call.url.includes('!getTeaDataList.action')) {

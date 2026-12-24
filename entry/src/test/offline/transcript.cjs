@@ -4022,6 +4022,43 @@ const tests = [
     } finally {
       restoreStorage();
     }
+  }],
+
+  ['校园卡片：体测只读最新年度本地缓存、去重单位、保留零且无请求', async () => {
+    const loader = createLoader();
+    const prefs = createPreferences();
+    stubBase(loader);
+    loader.provide('@kit.ArkData', { preferences: prefs.preferences });
+    const { TzcsCacheService } = loader.load('services/tzcs/TzcsCache');
+    const store = await prefs.preferences.getPreferences({}, 'tzcs_cache');
+
+    assert.equal(await TzcsCacheService.cardScore({}), '--', '无缓存返回 --');
+    const raw = JSON.stringify({
+      updatedAt: 1,
+      reports: [
+        { year: 2024, totalScore: '80 分' },
+        { year: 2025, totalScore: '85.5分' }
+      ]
+    });
+    await store.put('reports', raw);
+    assert.equal(await TzcsCacheService.cardScore({}), '85.5 分',
+      '取最新年度总分、去重单位，过期缓存仍展示');
+    assert.equal(await store.get('reports', ''), raw, '不得写回缓存');
+
+    await store.put('reports', JSON.stringify({
+      updatedAt: 1,
+      reports: [{ year: 2025, totalScore: '0 分' }]
+    }));
+    assert.equal(await TzcsCacheService.cardScore({}), '0 分', '保留合法零分');
+
+    await store.put('reports', JSON.stringify({
+      updatedAt: 1,
+      reports: [
+        { year: 2024, totalScore: '90' },
+        { year: 2025, totalScore: ' ' }
+      ]
+    }));
+    assert.equal(await TzcsCacheService.cardScore({}), '--', '最新年度无总分返回 --');
   }]
 ];
 

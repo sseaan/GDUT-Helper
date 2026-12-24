@@ -3,6 +3,9 @@ import { HdsNavDestination, HdsNavDestinationTitleMode } from '@kit.UIDesignKit'
 import { AppTheme } from '../../common/Theme';
 import { immersiveTitleBar } from '../../common/TitleBarOptions';
 import { CampusDataCard } from '../../components/CampusDataCard';
+import { CampusServiceCard } from '../../components/CampusServiceCard';
+import { EvaluationService } from '../../services/evaluation/EvaluationService';
+import { TzcsCacheService } from '../../services/tzcs/TzcsCache';
 import {
   PortalDashboard,
   PortalError,
@@ -16,6 +19,7 @@ import {
 } from '../../services/portal/PortalFormat';
 import { PortalService } from '../../services/portal/PortalService';
 import { PortalSession } from '../../services/portal/PortalSession';
+import { JxfwSession } from '../../services/jxfw/JxfwSession';
 
 /** 更多服务：校园数据概览 + 次级校园服务入口。 */
 @Component
@@ -36,6 +40,7 @@ export struct MoreServicesPage {
   @StorageLink('selectionEnabled') selectionEnabled: boolean = true;
   @StorageLink('electricityEnabled') electricityEnabled: boolean = false;
   @StorageLink('jxfwSessionRevision') @Watch('onSessionRevision') sessionRevision: number = 0;
+  @StorageLink('tzcsSessionRevision') @Watch('onTzcsSessionRevision') tzcsSessionRevision: number = 0;
   @State campusValue: string = '--';
   @State campusSub: string = '未获取';
   @State libraryValue: string = '--';
@@ -50,6 +55,12 @@ export struct MoreServicesPage {
   @State loggedIn: boolean = false;
   @State error: string = '';
   @State nowMs: number = Date.now();
+  @State evalProgress: string = '--';
+  @State physicalScore: string = '--';
+  private requestSeq: number = 0;
+  private evalSeq: number = 0;
+  private physicalSeq: number = 0;
+  private shown: boolean = false;
 
   aboutToAppear(): void {
     this.loadDashboard(false);
@@ -59,13 +70,106 @@ export struct MoreServicesPage {
     this.nowMs = Date.now();
   }
 
+  private onDestinationShown(): void {
+    this.shown = true;
+    this.nowMs = Date.now();
+    this.loadCardMetrics();
+  }
+
+  private onDestinationHidden(): void {
+    this.shown = false;
+    this.evalSeq++;
+    this.physicalSeq++;
+  }
+
   private onSessionRevision(): void {
-    this.loadDashboard(true);
+    this.requestSeq++;
+    this.resetDashboard();
+    this.resetCardMetrics();
+    this.loadDashboard(false);
+    if (this.shown) {
+      this.loadCardMetrics();
+    }
+  }
+
+  private onTzcsSessionRevision(): void {
+    this.physicalSeq++;
+    this.physicalScore = '--';
+    if (this.shown) {
+      this.loadPhysicalCard();
+    }
+  }
+
+  private resetCardMetrics(): void {
+    this.evalSeq++;
+    this.physicalSeq++;
+    this.evalProgress = '--';
+    this.physicalScore = '--';
+  }
+
+  private loadCardMetrics(): void {
+    if (!this.shown) {
+      this.evalSeq++;
+      this.physicalSeq++;
+      return;
+    }
+    this.loadEvaluationCard();
+    this.loadPhysicalCard();
+  }
+
+  private async loadEvaluationCard(): Promise<void> {
+    const seq: number = ++this.evalSeq;
+    const epoch: number = JxfwSession.epoch();
+    const account: string = JxfwSession.getUsername().trim();
+    let value: string = '--';
+    try {
+      value = await EvaluationService.cardProgress();
+    } catch (error) {
+      value = '--';
+    }
+    if (!this.shown || this.evalSeq !== seq ||
+      JxfwSession.epoch() !== epoch ||
+      JxfwSession.getUsername().trim() !== account) {
+      return;
+    }
+    this.evalProgress = value;
+  }
+
+  private async loadPhysicalCard(): Promise<void> {
+    const seq: number = ++this.physicalSeq;
+    const revision: number = this.tzcsSessionRevision;
+    let value: string = '--';
+    try {
+      value = await TzcsCacheService.cardScore(this.context());
+    } catch (error) {
+      value = '--';
+    }
+    if (!this.shown || this.physicalSeq !== seq ||
+      this.tzcsSessionRevision !== revision) {
+      return;
+    }
+    this.physicalScore = value;
+  }
+
+  private resetDashboard(): void {
+    this.campusValue = '--';
+    this.campusSub = '未获取';
+    this.libraryValue = '--';
+    this.librarySub = '未获取';
+    this.networkValue = '--';
+    this.networkSub = '未获取';
+    this.campusLink = '';
+    this.libraryLink = '';
+    this.networkLink = '';
+    this.dashboardAt = 0;
+    this.loading = false;
+    this.loggedIn = PortalSession.isLoggedIn();
+    this.error = '';
   }
 
   private onCampusDataToggle(): void {
     if (this.campusDataEnabled) {
-      this.loadDashboard(true);
+      this.loadDashboard(false);
     }
   }
 
@@ -93,8 +197,16 @@ export struct MoreServicesPage {
     return card === null ? '' : card.linkUrl;
   }
 
+  private isCurrentLoad(seq: number, epoch: number, account: string): boolean {
+    if (this.requestSeq !== seq || JxfwSession.epoch() !== epoch) {
+      return false;
+    }
+    return JxfwSession.getUsername().trim() === account;
+  }
+
   private async loadDashboard(force: boolean): Promise<void> {
     if (!this.campusDataEnabled) {
+      this.requestSeq++;
       this.loading = false;
       this.loggedIn = PortalSession.isLoggedIn();
       return;
@@ -102,6 +214,9 @@ export struct MoreServicesPage {
     if (this.loading) {
       return;
     }
+    const epoch: number = JxfwSession.epoch();
+    const account: string = JxfwSession.getUsername().trim();
+    const seq: number = ++this.requestSeq;
     // 先把上一次的数据铺上，进页面不会先空一屏再跳变。
     const stale: PortalDashboard | null = PortalService.cachedDashboard();
     if (stale !== null) {
@@ -111,16 +226,24 @@ export struct MoreServicesPage {
     this.error = '';
     try {
       const dashboard: PortalDashboard = await PortalService.loadDashboard(force);
+      if (!this.isCurrentLoad(seq, epoch, account)) {
+        return;
+      }
       this.applyDashboard(dashboard);
     } catch (error) {
+      if (!this.isCurrentLoad(seq, epoch, account)) {
+        return;
+      }
       const cached: PortalDashboard | null = PortalService.cachedDashboard();
       if (cached !== null) {
         this.applyDashboard(cached);
       }
       this.error = error instanceof PortalError ? error.message : '校园数据加载失败';
     } finally {
-      this.loading = false;
-      this.loggedIn = PortalSession.isLoggedIn();
+      if (this.requestSeq === seq) {
+        this.loading = false;
+        this.loggedIn = PortalSession.isLoggedIn();
+      }
     }
   }
 
@@ -295,21 +418,25 @@ export struct MoreServicesPage {
 
           Row({ space: AppTheme.SPACE_MD }) {
             Column() {
-              this.serviceCard(
-                $r('sys.symbol.star_fill'),
-                $r('app.string.campus_physical'),
-                $r('app.string.campus_physical_desc'),
-                () => this.onOpenPhysical()
-              )
+              CampusServiceCard({
+                icon: $r('sys.symbol.star_fill'),
+                title: $r('app.string.campus_physical'),
+                desc: $r('app.string.campus_physical_desc'),
+                metric: this.physicalScore,
+                metricLabel: '总分',
+                onOpen: () => this.onOpenPhysical()
+              })
             }
             .layoutWeight(1)
             Column() {
-              this.serviceCard(
-                $r('sys.symbol.square_and_pencil'),
-                $r('app.string.campus_evaluation'),
-                $r('app.string.campus_evaluation_desc'),
-                () => this.onOpenEvaluation()
-              )
+              CampusServiceCard({
+                icon: $r('sys.symbol.square_and_pencil'),
+                title: $r('app.string.campus_evaluation'),
+                desc: $r('app.string.campus_evaluation_desc'),
+                metric: this.evalProgress,
+                metricLabel: '已评',
+                onOpen: () => this.onOpenEvaluation()
+              })
             }
             .layoutWeight(1)
           }
@@ -371,5 +498,7 @@ export struct MoreServicesPage {
     .titleMode(HdsNavDestinationTitleMode.MINI)
     .systemTransition(NavigationSystemTransitionType.SLIDE_RIGHT)
     .backgroundColor(AppTheme.BG)
+    .onShown(() => this.onDestinationShown())
+    .onHidden(() => this.onDestinationHidden())
   }
 }

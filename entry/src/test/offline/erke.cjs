@@ -2052,6 +2052,7 @@ const tests = [
       '报名未开始');
   }],
 
+
   ['二课个人缓存：72 小时跨页面复用、分页/学时补全、过期刷新与失败不续期', async () => {
     const appStorage = installStorage();
     const originalNow = Date.now;
@@ -2358,8 +2359,71 @@ const tests = [
     const moreCall = indexSource.slice(moreCallStart, indexSource.indexOf('})', moreCallStart));
     assert.ok(moreCall.includes("onOpenPhysical: () => this.stack.pushPathByName('physical', null)"));
     assert.equal(moreCall.includes('onOpenErke'), false);
-  }]
+  }],
 
+  ['校园入口卡片指标：只读缓存、可见刷新与独立会话隔离', async () => {
+    const cardPath = path.join(MAIN_ETS, 'components/CampusServiceCard.ets');
+    assert.ok(fs.existsSync(cardPath), '应提供带指标的共用卡片组件');
+    const cardSource = fs.readFileSync(cardPath, 'utf8');
+    assert.ok(cardSource.includes('@Prop metric: string'));
+    assert.ok(cardSource.includes('@Prop metricLabel: string'));
+    assert.ok(cardSource.includes('export struct CampusServiceCard'));
+    assert.ok(cardSource.includes('.height(118)'));
+    assert.ok(cardSource.includes('TextOverflow.Ellipsis'));
+    assert.ok(cardSource.includes('.accessibilityText(this.metricAccessibility())'));
+    assert.ok(cardSource.includes(".accessibilityLevel('no')"));
+
+    const campusSource = fs.readFileSync(
+      path.join(MAIN_ETS, 'pages/campus/CampusPage.ets'), 'utf8');
+    assert.ok(campusSource.includes("import { CampusServiceCard } from '../../components/CampusServiceCard';"));
+    assert.ok(campusSource.includes("import { GradeService } from '../../services/grades/GradeService';"));
+    assert.ok(campusSource.includes("import { ErkeService } from '../../services/erke/ErkeService';"));
+    assert.ok(campusSource.includes("@Prop @Watch('onVisibleChange') visible: boolean = false;"));
+    assert.ok(campusSource.includes('GradeService.cardGpa(this.context())'));
+    assert.ok(campusSource.includes('ErkeService.cardTermPeriods()'));
+    assert.ok(campusSource.includes("metricLabel: '加权均绩'"));
+    assert.ok(campusSource.includes("metricLabel: '本学期'"));
+    assert.ok(campusSource.includes('resetCardMetrics'));
+    assert.ok(campusSource.includes('cardResultCurrent'));
+    assert.ok(campusSource.includes('if (this.visible) {\n      this.loadCardMetrics();'));
+    assert.equal(campusSource.includes('GradeService.sync'), false, '卡片不得触发成绩抓取');
+    assert.equal(campusSource.includes('ErkeService.loadDashboard'), false, '卡片不得触发二课抓取');
+
+    const moreSource = fs.readFileSync(
+      path.join(MAIN_ETS, 'pages/campus/MoreServicesPage.ets'), 'utf8');
+    assert.ok(moreSource.includes("import { CampusServiceCard } from '../../components/CampusServiceCard';"));
+    assert.ok(moreSource.includes("import { EvaluationService } from '../../services/evaluation/EvaluationService';"));
+    assert.ok(moreSource.includes("import { TzcsCacheService } from '../../services/tzcs/TzcsCache';"));
+    assert.ok(moreSource.includes('EvaluationService.cardProgress()'));
+    assert.ok(moreSource.includes('TzcsCacheService.cardScore(this.context())'));
+    assert.ok(moreSource.includes("metricLabel: '已评'"));
+    assert.ok(moreSource.includes("metricLabel: '总分'"));
+    assert.ok(moreSource.includes("@StorageLink('jxfwSessionRevision')"));
+    assert.ok(moreSource.includes("@StorageLink('tzcsSessionRevision')"));
+    assert.ok(moreSource.includes('.onShown(() => this.onDestinationShown())'));
+    assert.ok(moreSource.includes('.onHidden(() => this.onDestinationHidden())'));
+    assert.ok(moreSource.includes('this.loadDashboard(false);'));
+    const shownStart = moreSource.indexOf('private onDestinationShown(): void {');
+    assert.ok(shownStart >= 0);
+    const shownBody = moreSource.slice(shownStart, moreSource.indexOf('}', shownStart));
+    assert.ok(shownBody.includes('loadCardMetrics'));
+    assert.equal(shownBody.includes('loadDashboard'), false, 'onShown 返回不得重复拉取校园数据');
+    const hiddenStart = moreSource.indexOf('private onDestinationHidden(): void {');
+    assert.ok(hiddenStart >= 0);
+    const hiddenBody = moreSource.slice(hiddenStart, moreSource.indexOf('}', hiddenStart));
+    assert.equal(hiddenBody.includes('requestSeq'), false, 'onHidden 不得打断校园数据请求');
+    assert.equal(hiddenBody.includes('loading'), false, 'onHidden 不得改动校园数据 loading');
+    assert.ok(moreSource.includes('this.evalSeq !== seq'));
+    assert.ok(moreSource.includes('this.physicalSeq !== seq'));
+    assert.equal(moreSource.includes('EvaluationService.loadItems'), false, '卡片不得拉取教评名单');
+    assert.equal(moreSource.includes('TzcsClient'), false, '卡片不得触发体测网络请求');
+
+    const indexSource = fs.readFileSync(path.join(MAIN_ETS, 'pages/Index.ets'), 'utf8');
+    const campusCallStart = indexSource.indexOf('CampusPage({');
+    assert.ok(campusCallStart >= 0);
+    const campusCall = indexSource.slice(campusCallStart, indexSource.indexOf('})', campusCallStart));
+    assert.ok(campusCall.includes('visible: this.pageVisible && this.navBarVisible && this.currentTab === 3'));
+  }]
 ];
 
 if (require.main === module) {

@@ -1,4 +1,6 @@
 import { JxfwError, JxfwErrorKind } from '../jxfw/JxfwModels';
+import { JxfwSession } from '../jxfw/JxfwSession';
+import { currentTermCode } from '../jxfw/JxfwTerms';
 import { EvaluationHttpClient } from './EvaluationClient';
 import { EvaluationLogic } from './EvaluationLogic';
 import {
@@ -17,8 +19,52 @@ import { EvaluationParser } from './EvaluationParser';
 
 const MAX_LIST_PAGES: number = 20;
 
+interface EvaluationCardProgress {
+  done: number;
+  total: number;
+}
+
 export class EvaluationService {
   private static sharedTransport: EvaluationTransport | null = null;
+  private static cardProgressCache: Map<string, EvaluationCardProgress> =
+    new Map<string, EvaluationCardProgress>();
+
+  /** Records the summary already loaded by EvaluationPage; no network or persistence. */
+  static recordCardProgress(account: string, term: string, done: number, total: number): void {
+    const normalizedAccount: string = account.trim();
+    const normalizedTerm: string = term.trim();
+    if (normalizedAccount.length === 0 || normalizedTerm.length === 0) {
+      return;
+    }
+    if (!Number.isFinite(done) || !Number.isFinite(total) || done < 0 || total < 0) {
+      return;
+    }
+    const safeTotal: number = Math.floor(total);
+    const safeDone: number = Math.min(Math.floor(done), safeTotal);
+    EvaluationService.cardProgressCache.set(EvaluationService.cardProgressKey(normalizedAccount, normalizedTerm), {
+      done: safeDone,
+      total: safeTotal
+    });
+  }
+
+  /** Reads only the in-memory snapshot for the current account and current term. */
+  static async cardProgress(): Promise<string> {
+    const account: string = JxfwSession.getUsername().trim();
+    const term: string = currentTermCode().trim();
+    if (account.length === 0 || term.length === 0) {
+      return '--';
+    }
+    const entry: EvaluationCardProgress | undefined =
+      EvaluationService.cardProgressCache.get(EvaluationService.cardProgressKey(account, term));
+    if (entry === undefined) {
+      return '--';
+    }
+    return `${entry.done}/${entry.total}`;
+  }
+
+  private static cardProgressKey(account: string, term: string): string {
+    return `${account}\n${term}`;
+  }
 
   private static defaultTransport(): EvaluationTransport {
     if (EvaluationService.sharedTransport === null) {
