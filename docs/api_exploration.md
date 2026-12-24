@@ -6,7 +6,7 @@
 
 - Goke jxfw 接口调研：`https://github.com/xihale/goke/blob/main/docs/jxfw-gdut-api.md`
 - Goke 空教室实现：`app/src/main/java/app/goke/jxfw/JwcwxClient.kt`、`core/src/main/kotlin/app/goke/core/jxfw/JwcwxClassroom.kt`
-- 本项目实现：`entry/src/main/ets/services/{jxfw,jwcwx,tzcs}/`
+- 本项目的客户端、解析器与业务逻辑位于 [services/](../entry/src/main/ets/services/)。另见[门户与新闻](portal_data.md)、[图书馆](library_api.md)、[电费](electricity.md)和[隐私说明](privacy.md)。
 
 ## 1. 统一认证 CAS
 
@@ -192,13 +192,30 @@ stepId=<动态编号>&instanceId=&admin=false&rand=<随机数>&width=900&lang=zh
 | 节次详情 | GET | `/xsxklist!getJxrlDataList.action?kcrwdm=<id>` | 返回数组，字段 `jxbmc/xnxqmc/zc/xq/jcdm2/zdjxcdmc/zdgnqmc/teaxms/jxhjmc` |
 | 提交选课 | POST | `/xsxklist!getAdd.action` | `kcrwdm=<id>&kcmc=<name>`；成功返回纯文本 `1`，失败返回中文原因 |
 
-字段与坑：
+本科公选课复用 `JxfwClient` 的教务会话。协议调研参考 [GDUTMeow/gdut-course-grabber](https://github.com/GDUTMeow/gdut-course-grabber)（AGPL-3.0）。入口在「校园 → 更多服务 → 选课助手」。
 
-- 课程行：`kcrwdm`（课程任务代码，提交键）、`kcmc`、`teaxm`、`kcflmc`、`jxbrs`（已选）、`pkrs`（容量）；
-- 提交结果按文案分类：`选课人数超出`（满员）、`上课时间有冲突`、`您已经选了该门课程`（视为成功）、
-  `超出选课要求门数`、`当前不是选课时间`；
-- 未登录时三个端点都返回 **200 + 登录页 HTML**（含 `使用统一认证中心登录`），必须按内容判定而不是状态码；
-- 选课只在开放时段返回数据，其余时段列表为空或返回 `rows: []`。
+- 课程行用 `kcrwdm` 去重和提交，`kcmc`、`teaxm`、`kcflmc` 表示名称、教师和分类，`jxbrs`、`pkrs` 表示已选人数和容量。非开放时段可能返回空列表。
+- 列表与提交的 `Referer` 为 `/xsxklist!xsmhxsxk.action`，详情为 `/xsxklist!viewJxrl.action?kcrwdm=<id>`。详情按星期、节次和地点合并周次，再用 `expandWeek` 预检本地课表冲突。
+- 未登录时三个端点都可能返回 **200 + 登录页 HTML**。检查「使用统一认证中心登录」等页面特征。提交时会话失效应停止任务，避免自动重登后重放写请求。
+
+#### 提交结果与执行限制
+
+[SelectionParser](../entry/src/main/ets/services/selection/SelectionParser.ets) 负责分类，[SelectionEngine](../entry/src/main/ets/services/selection/SelectionEngine.ets) 按结果更新队列。
+
+| 返回或异常 | 处理 |
+|---|---|
+| `1`、`您已经选了该门课程` | 记为成功，移出待处理队列并通知，可在任务结束后同步课表 |
+| `选课人数超出` | 标记满员，保留在待处理队列 |
+| `上课时间有冲突` | 停止该门，继续其余课程 |
+| `超出选课要求门数`、会话失效 | 停止整个任务 |
+| `当前不是选课时间`、网络错误 | 对应计数达到 20 次、8 次时停止任务 |
+| 未知返回 | 关闭自动重试时标记该门错误，开启时连续 6 次未知结果停止任务 |
+
+`SelectionClock` 对响应头 `Date` 采样 3 次，取往返耗时最短的样本校准时间。`SelectionWait` 用可取消的定时器分段等待，到点前复核时间。单账号顺序提交，优先模式只处理队首，普通模式逐轮遍历。轮间隔可设 300–3000 ms，每轮开始前检查 30 分钟和 2400 次请求的运行上限。
+
+运行时请保持应用在前台。引擎可保持屏幕常亮，退后台只能申请短时延迟挂起（单次最多约 3 分钟），无法保证锁屏后准时执行。进程重启后，`SelectionRepository.markInterrupted` 将遗留的 `ARMED`、`RUNNING` 任务标为 `STOPPED`，由用户决定是否重启。请遵守学校选课规则，勿绕过验证或频率限制。
+
+**待验证**　非选课时段只确认了连通性。仍需在开放时段核对批次参数、列表、提交结果、二次验证与错误文案，并在真机验证弱网、前后台切换和进程中断。专业选修、体育与研究生系统的适用性尚未确认。
 
 ## 3. 空教室 jwcwx
 
@@ -387,7 +404,7 @@ App 内使用 WebView 打开官方登录页，用户手动完成验证码；登�
 - `response.cookies` 需要同时兼容 Netscape cookie-file 与 `Set-Cookie`；
 - 请求业务域前把 `http://jwcwx.gdut.edu.cn` 升级成 `https://`；
 - CAS 登录后必须继续完成服务端的 ticket 回调，不能只拿 cookie 就返回；
-- 会话失效统一抛 `SESSION`，由客户端自动重新登录并重试一次；
+- 会话失效时，允许自动恢复的只读请求最多重新登录并重试一次。提交类请求及已启动的办事大厅流程不得自动重放。
 - 不要把密码、Cookie、ticket 写入日志或仓库。
 
 ## 6. 第二课堂（erke）

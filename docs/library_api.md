@@ -382,8 +382,7 @@ POST https://opac.gdut.edu.cn/find/physical/groupitems
 `services/library/LibraryClient.ets`：
 
 - `fetchOverview()`：当前借阅 + 可借额度（**需要**登录态）；
-- `searchBooks(query, page)`：书目检索（公开目录，匿名，不依赖 `jwt`），带 5 分钟内存缓存；
-  关键字是合法 ISBN 且字段为命草时自动改走 `isbn`；
+- `searchBooks(query, page)` 支持匿名检索，内存缓存最多 8 条，有效期 5 分钟。选择「全部」且关键词为合法 ISBN 时自动按 `isbn` 检索。
 - `fetchHoldings(recordId)`：册信息（同上）。
 
 界面：
@@ -392,41 +391,13 @@ POST https://opac.gdut.edu.cn/find/physical/groupitems
 - `pages/library/LibrarySearchPage.ets`：字段切换（全部/书名/作者/索书号/ISBN）、
   排序菜单、无限滚动、最近检索（Preferences）、空/错态；“在浏览器打开”降级；
 - `pages/library/LibraryBookPage.ets`：题录 + 摘要（可展开）+ 按馆藏地分组的册信息；
-  册信息由检索页通过路由参数传入（检索结果已含题录字段，不再多拉一次）。
+  题录由检索页通过路由参数传入，册信息按 `recordId` 查询。
 
 扫码入口：我的页标题栏 → 扫到 ISBN → 直接进 `library-search`。
 
 仍未接入：续借、预约/委托、欠款支付、借阅历史分页、电子书跳转、书目聚类筛选（`facetResult`）。
 
-## 5. 推荐接入方案
-
-```text
-统一认证 CAS
-  -> init 预热（mycasinfo / appFlag）
-  -> service = https://opac.gdut.edu.cn/sso-cas/cas/index/gdut
-  -> passport2 -> /find/sso/login -> 解析 hash 中的 jwt / jwtHeader
-  -> GET /oga/userinfo
-  -> POST /find/loanInfo/loanList
-  -> 渲染：当前借阅、可借额度、到期日、欠款
-```
-
-建议新增：
-
-```text
-services/library/LibrarySession.ets    # jwt / jwtHeader（内存）
-services/library/LibraryClient.ets     # OPAC 请求与 401 重登
-services/library/LibraryModels.ets     # LoanRecord / UserSummary
-services/library/LibraryService.ets    # 查询、缓存、到期提醒
-```
-
-### 缓存与提醒
-
-- 借阅列表缓存 10–30 分钟；
-- 到期前 3 天生成本地提醒/系统日历事件（可复用现有 ReminderService）；
-- 欠款金额只在用户主动打开时刷新；
-- 退出统一认证时清空 LibrarySession。
-
-### 隐私
+## 5. 隐私
 
 - JWT 只放内存/系统安全存储，不写日志、不写普通 Preferences、不进入备份；
 - 借阅记录不导出到备份；

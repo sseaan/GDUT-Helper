@@ -531,47 +531,20 @@ https://oas.gdut.edu.cn/seeyon/newsData.do?method=newsIndex&boardId={boardId}
   - 不需要单独维护 OAS 登录态。
 - 只有在 ehall 新闻接口不可用时，才考虑用 OAS `main.do?method=main...` HTML + DOM/正则解析作为降级。
 
-## 6. 接入建议（HarmonyOS）
+## 6. HarmonyOS 接入
 
-> 展示层已于 M8 改版：校园卡 / 图书借阅 / 校园网三项改成「三列数字」卡片，
-> 金额统一 `¥12.00`、借阅副标题「到期 0 · 超期 0」、校园网副标题不再展示「正常」。
+[门户服务](../entry/src/main/ets/services/portal/)中，`PortalClient` 和 `PortalSession` 处理请求与会话，`PortalService` 编排个人卡片和新闻查询，`PortalModels`、`PortalFormat` 负责数据结构与展示格式。个人卡片的请求顺序与缓存策略见第 3 节，新闻频道和封面解析见第 4 节。
 
+[CampusDataCard](../entry/src/main/ets/components/CampusDataCard.ets) 分三列显示校园卡、图书借阅和校园网。金额保留两位小数，借阅副标题显示到期与超期数量，校园网状态正常时省略副标题。
 
-### 6.1 服务划分
-
-建议新增：
-
-```text
-services/portal/PortalClient.ets     # CAS/eCookie、execCardMethod 通用 POST
-services/portal/PortalModels.ets     # 卡片、新闻、余额模型
-services/portal/PortalParser.ets     # mainInfo/subInfo 解析
-services/portal/PortalService.ets    # 个人卡片 + 新闻业务编排
-pages/portal/CampusNewsPage.ets      # 校园新闻列表/详情
-pages/portal/PortalCardsPage.ets     # 校园卡/图书/网络卡片
-```
-
-### 6.2 推荐接口调用顺序
-
-```text
-登录 ehall（CAS）
-  -> getPersonalDataList
-  -> 并发 getPersonalDataDetail(校园卡/图书借阅/校园网续费)
-  -> 渲染三张卡片
-
-校园新闻
-  -> getChannelNews(channelIds=广工头条/广工新闻/媒体广工/学术动态, pageNumber=1)
-  -> 点击 url 打开详情
-  -> 上拉加载 pageNumber+1
-```
-
-### 6.3 错误处理
+### 错误处理
 
 - HTTP 302 到 `authserver.gdut.edu.cn` / 登录页：会话失效，重新 CAS 登录并重试一次。
 - `errcode != "0"`：展示 `errmsg`，不要清空已有缓存。
 - 网络失败：保留上次缓存，提示“数据可能不是最新”。
-- 个人卡片详情单张失败：其余卡片正常展示，失败卡片显示“暂不可用”。
+- 个人卡片列表为空、没有可用卡片或任一详情失败时，优先返回旧快照。无旧快照时仅展示可用数据，`fetchedAt` 设为 `0`，下次访问仍可刷新。
 
-### 6.4 隐私
+### 隐私
 
 - 不记录 Cookie、`WISCPSID`、卡号、余额到日志。
 - 卡号展示建议脱敏，例如 `******1234`。
@@ -609,7 +582,7 @@ const r = await page.fetch(
     })
   }
 );
-console.log(r.status, r.body);
+console.log(r.status);
 ```
 
 新闻：
