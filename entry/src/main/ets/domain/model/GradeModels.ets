@@ -24,6 +24,8 @@ export interface GradeSummary {
 export interface GradeCache {
   updatedAt: number;
   grades: JxfwGrade[];
+  /** Hashed account binding (never plaintext); omitted for legacy caches. */
+  accountKey?: string;
   /** Rows last returned by the e.gdut transcript application (optional; old caches omit it). */
   transcriptGrades?: JxfwGrade[];
   transcriptUpdatedAt?: number;

@@ -136,11 +136,25 @@ function startShellHtml(csrf, release = '', extra = '') {
 </html>`;
 }
 
-function createGradeEnv() {
+function createGradeEnv(options = {}) {
   const loader = createLoader();
   const prefs = createPreferences();
   stubBase(loader);
   loader.provide('@kit.ArkData', { preferences: prefs.preferences });
+  const credentialsState = {
+    value: options.credentials !== undefined ? options.credentials : null,
+    loads: 0
+  };
+  loader.mock('services/jxfw/CredentialsStore', {
+    CredentialsStore: {
+      async load() {
+        credentialsState.loads++;
+        return credentialsState.value;
+      },
+      async save() {},
+      async clear() {}
+    }
+  });
 
   const transcriptState = {
     calls: 0,
@@ -159,10 +173,13 @@ function createGradeEnv() {
     }
   });
 
-  const jxfwState = { rows: [] };
+  const jxfwState = { rows: [], beforeReturn: null };
   loader.mock('services/jxfw/JxfwClient', {
     JxfwClient: class {
       async fetchGradePage() {
+        if (typeof jxfwState.beforeReturn === 'function') {
+          await jxfwState.beforeReturn();
+        }
         return JSON.stringify({ total: jxfwState.rows.length, rows: jxfwState.rows });
       }
     }
@@ -172,11 +189,16 @@ function createGradeEnv() {
   const { GradeMerge } = loader.load('services/grades/GradeMerge');
   const { EgudutTranscriptParser } = loader.load('services/taskcenter/EgudutTranscriptParser');
   const { JxfwGradeParser } = loader.load('services/jxfw/JxfwGradeParser');
+  const { JxfwSession } = loader.load('services/jxfw/JxfwSession');
   return {
+    loader,
+    prefs,
     GradeService,
     GradeMerge,
     EgudutTranscriptParser,
     JxfwGradeParser,
+    JxfwSession,
+    credentialsState,
     transcriptState,
     jxfwState
   };
@@ -3835,6 +3857,7 @@ const tests = [
       restoreStorage();
     }
   }],
+
   ['个人数据缓存：72 小时边界、非法与未来时间戳', async () => {
     const loader = createLoader();
     const cache = loader.load('common/PersonalDataCache');
@@ -3855,6 +3878,151 @@ const tests = [
     assert.equal(cache.isRecentPersonalData(actualNow), true);
     assert.equal(cache.isRecentPersonalData(actualNow - ttl), false);
   }],
+
+  ['成绩缓存：账号哈希隔离、冷启动已存账号可读与换号后拒绝串读', async () => {
+    const env = createGradeEnv();
+    const restoreStorage = installAppStorage();
+    const row = (code, name, score) => ({
+      xnxqdm: '202601', kcbh: code, kcmc: name, xf: '2', zcj: score,
+      cjjd: '3.0', kcdlmc: '必修', xcxzmc: '初修', xdfsmc: '初修',
+      ksxzmc: '正常考试', cjztmc: '正常'
+    });
+    try {
+      const { GradeService, JxfwSession, credentialsState, jxfwState } = env;
+      JxfwSession.setCookie('cookie-a', 'account-a');
+      jxfwState.rows = [row('A1', '课程A', '88')];
+      const syncedA = await GradeService.sync({});
+      assert.ok(syncedA.accountKey, '带账号的缓存写入哈希归属');
+      assert.equal(syncedA.accountKey.includes('account-a'), false, '缓存不得保存明文账号');
+      assert.equal(JSON.stringify(syncedA).includes('account-a'), false);
+      assert.equal((await GradeService.loadCache({})).grades[0].code, 'A1');
+
+      JxfwSession.setCookie('cookie-b', 'account-b');
+      assert.equal(await GradeService.loadCache({}), null, '换号后不可读取旧账号缓存');
+      jxfwState.rows = [row('B1', '课程B', '90')];
+      const syncedB = await GradeService.sync({});
+      assert.deepEqual(syncedB.grades.map((item) => item.code), ['B1']);
+      assert.equal(JSON.stringify(syncedB).includes('account-b'), false);
+
+      JxfwSession.setCookie('cookie-a2', 'account-a');
+      assert.equal(await GradeService.loadCache({}), null, '切回也不串读另一账号缓存');
+      jxfwState.rows = [row('A2', '课程A2', '77')];
+      await GradeService.sync({});
+
+      JxfwSession.clear();
+      credentialsState.value = { username: 'account-a', password: 'p' };
+      const cold = await GradeService.loadCache({});
+      assert.ok(cold !== null, '冷启动 JxfwSession 为空时按已存账号读取');
+      assert.equal(cold.grades[0].code, 'A2');
+      credentialsState.value = { username: 'account-b', password: 'p' };
+      assert.equal(await GradeService.loadCache({}), null, '已存账号不同则拒绝');
+      credentialsState.value = null;
+      assert.equal(await GradeService.loadCache({}), null, '无已知归属账号时不读取带归属缓存');
+    } finally {
+      restoreStorage();
+    }
+  }],
+
+  ['成绩缓存：冷启动首次自动登录从空变同账号不误杀，换号中失败不覆盖', async () => {
+    const env = createGradeEnv({
+      credentials: { username: 'account-c', password: 'p' }
+    });
+    const restoreStorage = installAppStorage();
+    const row = (code, name, score) => ({
+      xnxqdm: '202601', kcbh: code, kcmc: name, xf: '2', zcj: score,
+      cjjd: '3.0', kcdlmc: '必修', xcxzmc: '初修', xdfsmc: '初修',
+      ksxzmc: '正常考试', cjztmc: '正常'
+    });
+    try {
+      const { GradeService, JxfwSession, jxfwState } = env;
+      assert.equal(JxfwSession.isLoggedIn(), false);
+      assert.equal(JxfwSession.getUsername(), '');
+      jxfwState.rows = [row('C1', '课程C', '86')];
+      jxfwState.beforeReturn = () => {
+        JxfwSession.setCookie('cookie-c', 'account-c');
+      };
+      const synced = await GradeService.sync({});
+      assert.equal(JxfwSession.getUsername(), 'account-c');
+      assert.equal(synced.grades[0].code, 'C1');
+      assert.ok(synced.accountKey);
+      assert.equal((await GradeService.loadCache({})).grades[0].code, 'C1');
+
+      jxfwState.beforeReturn = () => {
+        JxfwSession.setCookie('cookie-d', 'account-d');
+      };
+      jxfwState.rows = [row('D1', '课程D', '91')];
+      await assert.rejects(
+        () => GradeService.sync({}),
+        (error) => error instanceof env.loader.load('services/jxfw/JxfwModels').JxfwError &&
+          error.kind === 'SESSION'
+      );
+      JxfwSession.setCookie('cookie-c', 'account-c');
+      const retained = await GradeService.loadCache({});
+      assert.ok(retained !== null);
+      assert.equal(retained.grades[0].code, 'C1', '失败的换号同步不得覆盖旧账号缓存');
+    } finally {
+      restoreStorage();
+    }
+  }],
+
+  ['成绩单：成绩页 72 小时内零网络与缺失提示静态约束', async () => {
+    const pageSource = fs.readFileSync(
+      path.resolve(__dirname, '../../main/ets/pages/grades/GradesPage.ets'), 'utf8');
+    assert.ok(pageSource.includes(
+      "import { isRecentPersonalData } from '../../common/PersonalDataCache';"));
+    const marker = 'if (cache !== null && isRecentPersonalData(cache.updatedAt)) {';
+    const start = pageSource.indexOf(marker);
+    assert.ok(start >= 0);
+    const branch = pageSource.slice(start, pageSource.indexOf('await this.refresh(false);', start));
+    assert.ok(branch.includes('return;'));
+    assert.equal(branch.includes('this.refresh('), false, '72 小时内成功缓存不得再触发网络刷新');
+    assert.ok(branch.includes('this.missingMessage()'), '缓存缺失时仍提示暂时无法查询');
+    assert.ok(pageSource.includes('refresh(true)'), '手动刷新仍绕过缓存');
+  }],
+
+  ['校园卡片：均绩只读缓存、与详情一致、过期仍展示且无请求', async () => {
+    const env = createGradeEnv({
+      credentials: { username: 'card-account', password: 'p' }
+    });
+    const restoreStorage = installAppStorage();
+    try {
+      const { GradeService, JxfwSession, prefs, transcriptState, jxfwState } = env;
+      let jxfwCalls = 0;
+      jxfwState.beforeReturn = () => {
+        jxfwCalls++;
+        throw new Error('卡片不得请求教务');
+      };
+      assert.equal(await GradeService.cardGpa({}), '--', '无缓存返回 --');
+      assert.equal(env.credentialsState.loads, 0);
+
+      JxfwSession.setCookie('card-cookie', 'card-account');
+      const store = await prefs.preferences.getPreferences({}, 'grade_cache');
+      const raw = JSON.stringify({
+        updatedAt: 1,
+        grades: [
+          {
+            term: '202401', code: 'C1', name: '课程一', credit: 3, score: '90', gpa: 4,
+            category: '必修', studyMode: '初修', examType: '正常考试', status: '正常'
+          },
+          {
+            term: '202501', code: 'C2', name: '课程二', credit: 2, score: '79', gpa: 2.9,
+            category: '必修', studyMode: '初修', examType: '正常考试', status: '正常'
+          }
+        ]
+      });
+      await store.put('grades', raw);
+      assert.equal(await GradeService.cardGpa({}), '3.56',
+        '按全部课程复用 summary 加权均绩并保留两位小数');
+      assert.equal(jxfwCalls, 0, '不得请求教务');
+      assert.equal(transcriptState.calls, 0, '不得触发成绩单申请或查询');
+      assert.equal(await store.get('grades', ''), raw, '不得写回缓存');
+
+      await store.put('grades', JSON.stringify({ updatedAt: 1, grades: [] }));
+      assert.equal(await GradeService.cardGpa({}), '--', '空成绩无数据返回 --');
+    } finally {
+      restoreStorage();
+    }
+  }]
 ];
 
 module.exports = { tests };

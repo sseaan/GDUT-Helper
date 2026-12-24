@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { HdsNavDestination, HdsNavDestinationTitleMode } from '@kit.UIDesignKit';
 import { AppTheme } from '../../common/Theme';
+import { isRecentPersonalData } from '../../common/PersonalDataCache';
 import { immersiveTitleBar, titleBarAction } from '../../common/TitleBarOptions';
 import { GradeCache, GradeSummary, JxfwGrade } from '../../domain/model/GradeModels';
 import { GradeService } from '../../services/grades/GradeService';
@@ -244,8 +245,9 @@ export struct GradesPage {
     if (this.grades.length === 0) {
       this.loading = true;
     }
+    let cache: GradeCache | null = null;
     try {
-      const cache: GradeCache | null = await GradeService.loadCache(this.context());
+      cache = await GradeService.loadCache(this.context());
       if (this.sessionEpoch !== epoch) {
         return;
       }
@@ -260,6 +262,17 @@ export struct GradesPage {
       }
     }
     if (this.sessionEpoch !== epoch) {
+      return;
+    }
+    if (cache !== null && isRecentPersonalData(cache.updatedAt)) {
+      // 72 小时内的成功缓存直接展示，不重拉教务也不创建成绩单草稿；
+      // 仍保留缺失提示，手动刷新和缓存过期后继续走原兜底流程。
+      if (GradeService.hasMissingGrades(cache.grades)) {
+        this.error = this.missingMessage();
+        this.errorNeedsLogin = false;
+      } else {
+        this.clearError();
+      }
       return;
     }
     await this.refresh(false);
