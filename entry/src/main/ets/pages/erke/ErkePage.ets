@@ -8,6 +8,7 @@ import {
   ERKE_PAGE_SIZE,
   ErkeActivity,
   ErkeActivityDetail,
+  ErkeActivityPage,
   ErkeActivityQuery,
   ErkeActivitySort,
   ErkeActivityStatusFilter,
@@ -22,12 +23,12 @@ import {
   ErkePeriodRecord
 } from '../../services/erke/ErkeModels';
 import {
+  applyErkeActivityQuery,
   buildErkeCampusFilterIds,
   erkeApplyDisabled,
   erkeApplyStateLabel,
   erkeCampusLabel,
   erkeVisualStateLabel,
-  filterErkeActivitiesByCampus,
   filterErkeActivitiesByKeyword,
   filterErkePeriodRecords,
   formatErkeDateTime,
@@ -37,7 +38,14 @@ import {
   resolveErkeApplyState
 } from '../../services/erke/ErkeLogic';
 import { ErkeService } from '../../services/erke/ErkeService';
-import { erkeTermSummary, sortErkePeriods, withErkeActivityTimes } from '../../services/erke/ErkeProgress';
+import {
+  buildErkeModuleRows,
+  erkeModuleDisplayName,
+  erkeTermSummary,
+  resolveErkeModuleProgressPercent,
+  sortErkePeriods,
+  withErkeActivityTimes
+} from '../../services/erke/ErkeProgress';
 import {
   buildErkeDetailInfoSections,
   buildErkeDetailRecordLines,
@@ -65,6 +73,80 @@ const SORT_OPTIONS: ErkeActivitySort[] = [
   ErkeActivitySort.SOONEST,
   ErkeActivitySort.MOST_PERIODS
 ];
+
+/**
+ * 广场筛选胶囊必须用独立组件的 @Prop：多参数 @Builder 按值传递，
+ * 筛选标签/菜单更新时不会重绘，界面会一直停在首次渲染的文案。
+ */
+@Component
+struct ErkeSquareFilterPill {
+  @Prop label: string = '';
+  @Prop brandColor: string = '#0A59F7';
+  @Prop optionLabels: string[] = [];
+  onSelectIndex: (index: number) => void = () => {};
+
+  private menuItems(): MenuElement[] {
+    const items: MenuElement[] = [];
+    for (let i = 0; i < this.optionLabels.length; i++) {
+      const index: number = i;
+      items.push({
+        value: this.optionLabels[i],
+        action: () => {
+          this.onSelectIndex(index);
+        }
+      });
+    }
+    return items;
+  }
+
+  build() {
+    ErkeCapsuleSurface({
+      brandColor: this.brandColor,
+      capsuleHeight: 40,
+      capsuleRadius: 20,
+      weight: 1
+    }) {
+      Row({ space: 4 }) {
+        Text(this.label)
+          .fontSize(AppTheme.FONT_CHIP)
+          .fontColor(AppTheme.TEXT_PRIMARY)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        SymbolGlyph($r('sys.symbol.chevron_down'))
+          .fontSize(12)
+          .fontColor([AppTheme.TEXT_TERTIARY])
+      }
+      .width('100%')
+      .height('100%')
+      .padding({ left: 12, right: 10 })
+      .accessibilityText(this.label)
+      .bindMenu(this.menuItems())
+    }
+  }
+}
+
+@Component
+struct ErkeLoadMoreButton {
+  @Prop loading: boolean = false;
+  @Prop brandTextColor: string = '#0A59F7';
+  onTap: () => void = () => {};
+
+  build() {
+    Button(this.loading ? '加载中…' : '加载更多')
+      .width('100%')
+      .height(40)
+      .fontSize(AppTheme.FONT_CAPTION)
+      .fontColor(this.brandTextColor)
+      .backgroundColor(AppTheme.CARD_BG)
+      .borderRadius(20)
+      .enabled(!this.loading)
+      .accessibilityText(this.loading ? '正在加载更多' : '加载更多')
+      .onClick(() => {
+        this.onTap();
+      })
+  }
+}
 
 @Component
 export struct ErkePage {
@@ -125,6 +207,7 @@ export struct ErkePage {
   private detailCurrentId: number = 0;
   private myRequestId: number = 0;
   private squareRequestId: number = 0;
+  private squareQueryKey: string = '';
   private myLoaded: boolean = false;
   private squareLoaded: boolean = false;
   private campusInitialized: boolean = false;
@@ -215,7 +298,7 @@ export struct ErkePage {
     return error instanceof ErkeError ? error.message : fallback;
   }
 
-  private applyDashboard(dashboard: ErkeDashboard): void {
+  private applyDashboard(dashboard: ErkeDashboard, autoSyncPeriods: boolean = true): void {
     this.overview = dashboard.overview;
     this.modules = dashboard.modules;
     this.periodRecords = dashboard.periodRecords;
@@ -230,9 +313,18 @@ export struct ErkePage {
       this.squareCampusId = dashboard.overview.campusId > 0 ? dashboard.overview.campusId : 0;
       this.campusInitialized = true;
     }
-    if (this.section === 1) {
+    if (this.section === 1 && autoSyncPeriods) {
       this.ensurePeriodActivityTimes();
     }
+  }
+
+  private applyMyPage(result: ErkeActivityPage, reset: boolean, fallbackPage: number): void {
+    this.myLoaded = true;
+    this.myPage = result.currentPage > 0 ? result.currentPage : fallbackPage;
+    this.myHasMore = result.currentPage < result.lastPage;
+    this.myActivities = reset ? result.items
+      : mergeErkeActivities(this.myActivities, result.items);
+    this.nowMs = Date.now();
   }
 
   private async loadDashboard(force: boolean, autoLoadSection: boolean = true): Promise<void> {
@@ -264,6 +356,23 @@ export struct ErkePage {
     } catch (error) {
       if (requestId !== this.dashboardRequestId) {
         return;
+      }
+      const stale: ErkeDashboard | null = await ErkeService.cachedDashboardSnapshot();
+      if (requestId !== this.dashboardRequestId) {
+        return;
+      }
+      let staleMy: ErkeActivityPage | null = null;
+      if (this.myActivities.length === 0) {
+        staleMy = await ErkeService.cachedMyActivities(1, ERKE_PAGE_SIZE);
+        if (requestId !== this.dashboardRequestId) {
+          return;
+        }
+      }
+      if (stale !== null) {
+        this.applyDashboard(stale, false);
+      }
+      if (staleMy !== null) {
+        this.applyMyPage(staleMy, true, 1);
       }
       this.error = this.errorText(error, '第二课堂数据加载失败，请稍后重试');
       if (this.isAuthError(error)) {
@@ -304,7 +413,7 @@ export struct ErkePage {
     }
     const dashboardTask: Promise<void> = this.loadDashboard(true, false);
     if (this.section === 0) {
-      this.loadMy(true);
+      this.loadMy(true, true, true);
     } else if (this.section === 2) {
       this.loadSquare(true);
     }
@@ -317,6 +426,13 @@ export struct ErkePage {
         this.refreshCurrent();
       }, !this.refreshBusy())
     ]);
+  }
+
+  private retryDashboard(): void {
+    this.loadDashboard(true);
+    if (this.section === 0 || this.myLoaded) {
+      this.loadMy(true, true, true);
+    }
   }
 
   private applyMySearch(): void {
@@ -336,11 +452,13 @@ export struct ErkePage {
     };
   }
 
-  private async loadMy(reset: boolean, autoSyncPeriods: boolean = true): Promise<boolean> {
+  private async loadMy(reset: boolean, autoSyncPeriods: boolean = true,
+    force: boolean = false): Promise<boolean> {
     if (!reset && (this.myLoading || this.myAppending || !this.myHasMore)) {
       return false;
     }
     const requestId: number = ++this.myRequestId;
+    const targetPage: number = reset ? 1 : this.myPage + 1;
     if (reset) {
       this.myLoading = true;
       this.myAppending = false;
@@ -350,17 +468,11 @@ export struct ErkePage {
     }
     let succeeded: boolean = false;
     try {
-      const targetPage: number = reset ? 1 : this.myPage + 1;
-      const result = await ErkeService.loadMyActivities(targetPage, ERKE_PAGE_SIZE);
+      const result = await ErkeService.loadMyActivities(targetPage, ERKE_PAGE_SIZE, force);
       if (requestId !== this.myRequestId) {
         return false;
       }
-      this.myLoaded = true;
-      this.myPage = result.currentPage > 0 ? result.currentPage : targetPage;
-      this.myHasMore = result.currentPage < result.lastPage;
-      this.myActivities = reset ? result.items
-        : mergeErkeActivities(this.myActivities, result.items);
-      this.nowMs = Date.now();
+      this.applyMyPage(result, reset, targetPage);
       succeeded = true;
       return true;
     } catch (error) {
@@ -369,6 +481,13 @@ export struct ErkePage {
       }
       const message: string = this.errorText(error, '我的活动加载失败，请稍后重试');
       if (reset) {
+        const stale = await ErkeService.cachedMyActivities(targetPage, ERKE_PAGE_SIZE);
+        if (requestId !== this.myRequestId) {
+          return false;
+        }
+        if (stale !== null && this.myActivities.length === 0) {
+          this.applyMyPage(stale, true, targetPage);
+        }
         this.myError = message;
       } else {
         this.toast(message);
@@ -400,15 +519,26 @@ export struct ErkePage {
       return;
     }
     const requestId: number = ++this.squareRequestId;
+    const query: ErkeActivityQuery = this.currentSquareQuery();
+    const queryKey: string = this.squareQuerySignature();
+    const queryChanged: boolean = reset && this.squareQueryKey !== queryKey;
     if (reset) {
+      this.squareQueryKey = queryKey;
       this.squareLoading = true;
       this.squareAppending = false;
       this.squareError = '';
+      if (queryChanged) {
+        // 仅查询条件变更时丢弃旧列表，避免加载中/失败后与新筛选标签错配；
+        // 同条件手动刷新/重试保留旧列表，网络失败也能继续展示。
+        this.squareLoaded = false;
+        this.squareActivities = [];
+        this.squarePage = 1;
+        this.squareHasMore = false;
+      }
     } else {
       this.squareAppending = true;
     }
     try {
-      const query: ErkeActivityQuery = this.currentSquareQuery();
       const targetPage: number = reset ? 1 : this.squarePage + 1;
       const result = reset
         ? await ErkeService.loadSquareFirstScreen(query)
@@ -431,6 +561,12 @@ export struct ErkePage {
       const message: string = this.errorText(error, '活动广场加载失败，请稍后重试');
       if (reset) {
         this.squareError = message;
+        if (queryChanged) {
+          this.squareLoaded = false;
+          this.squareActivities = [];
+          this.squarePage = 1;
+          this.squareHasMore = false;
+        }
       } else {
         this.toast(message);
       }
@@ -496,54 +632,84 @@ export struct ErkePage {
       ? '校区' : erkeCampusLabel(this.squareCampusId);
   }
 
-  private statusMenu(): MenuElement[] {
-    const items: MenuElement[] = [];
+  private statusOptionLabels(): string[] {
+    const labels: string[] = [];
     for (let i = 0; i < STATUS_OPTIONS.length; i++) {
-      const status: ErkeActivityStatusFilter = STATUS_OPTIONS[i];
-      items.push({
-        value: this.statusLabel(status),
-        action: () => {
-          this.selectStatus(status);
-        }
-      });
+      labels.push(this.statusLabel(STATUS_OPTIONS[i]));
     }
-    return items;
+    return labels;
   }
 
-  private sortMenu(): MenuElement[] {
-    const items: MenuElement[] = [];
+  private sortOptionLabels(): string[] {
+    const labels: string[] = [];
     for (let i = 0; i < SORT_OPTIONS.length; i++) {
-      const sort: ErkeActivitySort = SORT_OPTIONS[i];
-      items.push({
-        value: this.sortLabel(sort),
-        action: () => {
-          this.selectSort(sort);
-        }
-      });
+      labels.push(this.sortLabel(SORT_OPTIONS[i]));
     }
-    return items;
+    return labels;
   }
 
-  private campusMenu(): MenuElement[] {
-    const items: MenuElement[] = [];
+  private campusOptionLabels(): string[] {
+    const labels: string[] = [];
     for (let i = 0; i < this.campusIds.length; i++) {
-      const campusId: number = this.campusIds[i];
-      items.push({
-        value: erkeCampusLabel(campusId),
-        action: () => {
-          this.selectCampus(campusId);
-        }
-      });
+      labels.push(erkeCampusLabel(this.campusIds[i]));
     }
-    return items;
+    return labels;
+  }
+
+  private selectStatusAt(index: number): void {
+    if (index < 0 || index >= STATUS_OPTIONS.length) {
+      return;
+    }
+    this.selectStatus(STATUS_OPTIONS[index]);
+  }
+
+  private selectSortAt(index: number): void {
+    if (index < 0 || index >= SORT_OPTIONS.length) {
+      return;
+    }
+    this.selectSort(SORT_OPTIONS[index]);
+  }
+
+  private selectCampusAt(index: number): void {
+    if (index < 0 || index >= this.campusIds.length) {
+      return;
+    }
+    this.selectCampus(this.campusIds[index]);
   }
 
   private myFiltered(): ErkeActivity[] {
     return filterErkeActivitiesByKeyword(this.myActivities, this.myKeyword);
   }
 
+  private squareQuerySignature(): string {
+    return `${this.appliedSquareKeyword}\u0001${this.squareStatus}\u0001${this.squareSort}\u0001${this.squareCampusId}`;
+  }
+
+  private squareItemKey(activity: ErkeActivity): string {
+    return [
+      this.squareQuerySignature(),
+      `${activity.id}`,
+      activity.name,
+      activity.host,
+      activity.groupName,
+      activity.address,
+      `${activity.campusId}`,
+      `${activity.periods}`,
+      activity.isLabour ? '1' : '0',
+      `${activity.startTimeMs}`,
+      `${activity.endTimeMs}`,
+      `${activity.enrolled}`,
+      `${activity.capacity}`,
+      activity.isApplied ? '1' : '0',
+      activity.applyStatus,
+      activity.activityStatus,
+      `${this.visualState(activity)}`,
+      `${this.applyStateOf(activity)}`
+    ].join('\u0001');
+  }
+
   private squareVisible(): ErkeActivity[] {
-    return filterErkeActivitiesByCampus(this.squareActivities, this.squareCampusId);
+    return applyErkeActivityQuery(this.squareActivities, this.currentSquareQuery(), this.nowMs);
   }
 
   private filteredPeriodRecords(): ErkePeriodRecord[] {
@@ -625,7 +791,24 @@ export struct ErkePage {
     }
     const found: ErkeModuleProgress | undefined = this.modules.find(
       (item: ErkeModuleProgress) => item.id === this.selectedModuleId);
-    return found === undefined ? '全部模块' : found.name;
+    return found === undefined ? '全部模块' : this.moduleDisplayName(found);
+  }
+
+  private moduleDisplayName(module: ErkeModuleProgress): string {
+    const name: string = erkeModuleDisplayName(module.name);
+    return name.trim().length > 0 ? name : `模块 ${module.id}`;
+  }
+
+  private moduleRows(): ErkeModuleProgress[][] {
+    return buildErkeModuleRows(this.modules);
+  }
+
+  private moduleKey(module: ErkeModuleProgress): string {
+    return `${module.id}-${module.name}-${module.earnedPeriods}-${module.minPeriods}-${module.ratio}-${erkeTermSummary(module)}-${resolveErkeModuleProgressPercent(module)}`;
+  }
+
+  private moduleRowKey(row: ErkeModuleProgress[]): string {
+    return row.map((module: ErkeModuleProgress) => this.moduleKey(module)).join('|');
   }
 
   private updatedText(): string {
@@ -1005,7 +1188,7 @@ export struct ErkePage {
         .backgroundColor(AppTheme.BG)
         .borderRadius(20)
         .accessibilityText('重试加载第二课堂数据')
-        .onClick(() => this.loadDashboard(true))
+        .onClick(() => this.retryDashboard())
     }
     .width('100%')
     .padding({ left: 12, right: 8, top: 6, bottom: 6 })
@@ -1154,7 +1337,7 @@ export struct ErkePage {
 
   @Builder
   modulesCard() {
-    Column({ space: 4 }) {
+    Column({ space: 6 }) {
       Row({ space: 6 }) {
         Column({ space: 1 }) {
           Text('模块进度')
@@ -1169,22 +1352,15 @@ export struct ErkePage {
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
-        .layoutWeight(1.05)
+        .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
 
         if (this.modules.length > 0) {
-          Text('累计')
-            .fontSize(AppTheme.FONT_TINY)
-            .fontColor(AppTheme.TEXT_TERTIARY)
-            .width(36)
-            .textAlign(TextAlign.End)
-            .maxLines(1)
-          Text('本学期（已获 / 最低）')
+          Text('累计 / 本学期')
             .fontSize(AppTheme.FONT_TINY)
             .fontColor(AppTheme.TEXT_TERTIARY)
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1.25)
             .textAlign(TextAlign.End)
         }
       }
@@ -1198,11 +1374,22 @@ export struct ErkePage {
           .width('100%')
           .padding({ top: 2, bottom: 2 })
       } else {
-        Column() {
-          ForEach(this.modules, (module: ErkeModuleProgress, index: number) => {
-            this.moduleRow(module, index === this.modules.length - 1)
-          }, (module: ErkeModuleProgress) =>
-            `${module.id}-${module.earnedPeriods}-${module.minPeriods}-${erkeTermSummary(module)}`)
+        Column({ space: 8 }) {
+          ForEach(this.moduleRows(), (row: ErkeModuleProgress[]) => {
+            Row({ space: 8 }) {
+              ForEach(row, (module: ErkeModuleProgress) => {
+                this.moduleCell(module)
+              }, (module: ErkeModuleProgress) => this.moduleKey(module))
+              if (row.length < 3) {
+                Blank().layoutWeight(1)
+              }
+              if (row.length < 2) {
+                Blank().layoutWeight(1)
+              }
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Top)
+          }, (row: ErkeModuleProgress[]) => this.moduleRowKey(row))
         }
         .width('100%')
       }
@@ -1217,46 +1404,53 @@ export struct ErkePage {
   }
 
   @Builder
-  moduleRow(module: ErkeModuleProgress, last: boolean) {
-    Column() {
-      Row({ space: 6 }) {
-        Text(module.name.length > 0 ? module.name : `模块 ${module.id}`)
-          .fontSize(AppTheme.FONT_BODY)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.selectedModuleId === module.id ? this.brandTextColor : AppTheme.TEXT_PRIMARY)
-          .maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .lineHeight(18)
-          .layoutWeight(1.05)
-        Text(formatErkePeriods(module.earnedPeriods))
-          .fontSize(AppTheme.FONT_CHIP)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.selectedModuleId === module.id ? this.brandTextColor : AppTheme.TEXT_PRIMARY)
-          .width(36)
-          .textAlign(TextAlign.End)
-          .maxLines(1)
-        Text(erkeTermSummary(module))
-          .fontSize(AppTheme.FONT_CAPTION)
-          .fontColor(this.selectedModuleId === module.id ? this.brandTextColor : AppTheme.TEXT_SECONDARY)
-          .maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .lineHeight(16)
-          .layoutWeight(1.25)
-          .textAlign(TextAlign.End)
-      }
-      .width('100%')
-      .constraintSize({ minHeight: 40 })
-      .padding({ left: 4, right: 4, top: 3, bottom: 3 })
-      .backgroundColor(this.selectedModuleId === module.id
-        ? ThemeColor.alpha(this.brandColor, 0.08) : Color.Transparent)
-      .borderRadius(10)
-      .onClick(() => this.toggleModule(module))
-
-      if (!last) {
-        Divider().color(AppTheme.DIVIDER).strokeWidth(0.5)
-      }
+  moduleCell(module: ErkeModuleProgress) {
+    Column({ space: 2 }) {
+      Text(this.moduleDisplayName(module))
+        .fontSize(AppTheme.FONT_CAPTION)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.selectedModuleId === module.id ? this.brandTextColor : AppTheme.TEXT_PRIMARY)
+        .maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .lineHeight(16)
+        .width('100%')
+        .textAlign(TextAlign.Center)
+      Progress({
+        value: resolveErkeModuleProgressPercent(module),
+        total: 100,
+        type: ProgressType.Linear
+      })
+        .width('100%')
+        .height(6)
+        .color(this.brandTextColor)
+        .backgroundColor(ThemeColor.alpha(this.brandColor, 0.12))
+        .style({ strokeWidth: 4 })
+        .borderRadius(2)
+      Text(erkeTermSummary(module))
+        .fontSize(AppTheme.FONT_TINY)
+        .fontColor(this.selectedModuleId === module.id ? this.brandTextColor : AppTheme.TEXT_SECONDARY)
+        .maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .lineHeight(14)
+        .width('100%')
+        .textAlign(TextAlign.Center)
+      Text(`累计 ${formatErkePeriods(module.earnedPeriods)}`)
+        .fontSize(AppTheme.FONT_TINY)
+        .fontColor(this.selectedModuleId === module.id ? this.brandTextColor : AppTheme.TEXT_TERTIARY)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%')
+        .textAlign(TextAlign.Center)
     }
-    .width('100%')
+    .layoutWeight(1)
+    .constraintSize({ minHeight: 64 })
+    .padding({ left: 4, right: 4, top: 6, bottom: 6 })
+    .alignItems(HorizontalAlign.Center)
+    .backgroundColor(this.selectedModuleId === module.id
+      ? ThemeColor.alpha(this.brandColor, 0.08) : Color.Transparent)
+    .borderRadius(10)
+    .accessibilityText(`${this.moduleDisplayName(module)}，${erkeTermSummary(module)}`)
+    .onClick(() => this.toggleModule(module))
   }
 
   @Builder
@@ -1267,30 +1461,48 @@ export struct ErkePage {
           .fontSize(AppTheme.FONT_TITLE)
           .fontWeight(FontWeight.Medium)
           .fontColor(AppTheme.TEXT_PRIMARY)
-        Text(this.selectedModuleName())
-          .fontSize(AppTheme.FONT_TINY)
-          .fontColor(this.brandTextColor)
           .maxLines(1)
-          .layoutWeight(1)
+        Blank()
         if (this.selectedModuleId > 0) {
-          Text('全部')
+          Row() {
+            Row({ space: 4 }) {
+              Text(this.selectedModuleName())
+                .fontSize(AppTheme.FONT_CAPTION)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.brandTextColor)
+                .flexShrink(1)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              SymbolGlyph($r('sys.symbol.xmark'))
+                .fontSize(12)
+                .fontColor([this.brandTextColor])
+            }
+            .height(28)
+            .padding({ left: 10, right: 8 })
+            .backgroundColor(ThemeColor.alpha(this.brandColor, 0.12))
+            .borderRadius(14)
+            .alignItems(VerticalAlign.Center)
+            .constraintSize({ maxWidth: '100%' })
+          }
+          .height(40)
+          .constraintSize({ maxWidth: '62%' })
+          .alignItems(VerticalAlign.Center)
+          .accessibilityText('显示全部模块学时')
+          .onClick(() => {
+            this.selectedModuleId = 0;
+            this.ensurePeriodActivityTimes();
+          })
+        } else {
+          Text('全部模块')
             .fontSize(AppTheme.FONT_TINY)
-            .fontColor(this.brandTextColor)
-            .height(40)
-            .lineHeight(40)
-            .constraintSize({ minWidth: 40 })
-            .padding({ left: 10, right: 10 })
-            .textAlign(TextAlign.Center)
-            .backgroundColor(AppTheme.BG)
-            .borderRadius(20)
-            .accessibilityText('显示全部模块学时')
-            .onClick(() => {
-              this.selectedModuleId = 0;
-              this.ensurePeriodActivityTimes();
-            })
+            .fontColor(AppTheme.TEXT_TERTIARY)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
       }
       .width('100%')
+      .constraintSize({ minHeight: 40 })
+      .alignItems(VerticalAlign.Center)
 
       if (this.sortedPeriodRecords().length === 0) {
         Text(this.periodRecords.length === 0 ? '暂无学时明细' : '该模块下暂无学时记录')
@@ -1487,20 +1699,6 @@ export struct ErkePage {
   }
 
   @Builder
-  loadMoreButton(loading: boolean, action: () => void) {
-    Button(loading ? '加载中…' : '加载更多')
-      .width('100%')
-      .height(40)
-      .fontSize(AppTheme.FONT_CAPTION)
-      .fontColor(this.brandTextColor)
-      .backgroundColor(AppTheme.CARD_BG)
-      .borderRadius(20)
-      .enabled(!loading)
-      .accessibilityText(loading ? '正在加载更多' : '加载更多')
-      .onClick(action)
-  }
-
-  @Builder
   mySection() {
     Column({ space: 10 }) {
       this.searchBar('搜索我的活动：名称/主办/社团/地点', this.myKeyword,
@@ -1508,7 +1706,7 @@ export struct ErkePage {
         () => { this.applyMySearch(); }, '搜索')
 
       if (this.myError.length > 0) {
-        this.sectionErrorBanner(this.myError, () => { this.loadMy(true); })
+        this.sectionErrorBanner(this.myError, () => { this.loadMy(true, true, true); })
       }
 
       if (this.myLoading && this.myActivities.length === 0) {
@@ -1546,39 +1744,16 @@ export struct ErkePage {
         }, (activity: ErkeActivity) => `${activity.id}-${activity.activityStatus}-${activity.enrolled}`)
 
         if (this.myHasMore) {
-          this.loadMoreButton(this.myAppending, () => { this.loadMoreMy(); })
+          ErkeLoadMoreButton({
+            loading: this.myAppending,
+            brandTextColor: this.brandTextColor,
+            onTap: () => { this.loadMoreMy(); }
+          })
         }
       }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
-  }
-
-  @Builder
-  filterPill(label: string, menu: MenuElement[]) {
-    ErkeCapsuleSurface({
-      brandColor: this.brandColor,
-      capsuleHeight: 40,
-      capsuleRadius: 20,
-      weight: 1
-    }) {
-      Row({ space: 4 }) {
-        Text(label)
-          .fontSize(AppTheme.FONT_CHIP)
-          .fontColor(AppTheme.TEXT_PRIMARY)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-        SymbolGlyph($r('sys.symbol.chevron_down'))
-          .fontSize(12)
-          .fontColor([AppTheme.TEXT_TERTIARY])
-      }
-      .width('100%')
-      .height('100%')
-      .padding({ left: 12, right: 10 })
-      .accessibilityText(label)
-      .bindMenu(menu)
-    }
   }
 
   @Builder
@@ -1589,14 +1764,50 @@ export struct ErkePage {
         () => { this.searchSquare(); }, '搜索')
 
       Row({ space: 8 }) {
-        this.filterPill(this.campusPillLabel(), this.campusMenu())
-        this.filterPill(this.statusPillLabel(), this.statusMenu())
-        this.filterPill(this.sortPillLabel(), this.sortMenu())
+        ErkeSquareFilterPill({
+          label: this.campusPillLabel(),
+          brandColor: this.brandColor,
+          optionLabels: this.campusOptionLabels(),
+          onSelectIndex: (index: number) => { this.selectCampusAt(index); }
+        })
+        ErkeSquareFilterPill({
+          label: this.statusPillLabel(),
+          brandColor: this.brandColor,
+          optionLabels: this.statusOptionLabels(),
+          onSelectIndex: (index: number) => { this.selectStatusAt(index); }
+        })
+        ErkeSquareFilterPill({
+          label: this.sortPillLabel(),
+          brandColor: this.brandColor,
+          optionLabels: this.sortOptionLabels(),
+          onSelectIndex: (index: number) => { this.selectSortAt(index); }
+        })
       }
       .width('100%')
 
       if (this.squareError.length > 0) {
-        this.sectionErrorBanner(this.squareError, () => { this.loadSquare(true); })
+        Row({ space: 8 }) {
+          Text(this.squareError)
+            .fontSize(AppTheme.FONT_CAPTION)
+            .fontColor($r('app.color.status_fail'))
+            .lineHeight(18)
+            .layoutWeight(1)
+          Button('重试')
+            .height(40)
+            .constraintSize({ minWidth: 56 })
+            .padding({ left: 14, right: 14 })
+            .fontSize(AppTheme.FONT_CAPTION)
+            .fontColor(this.brandTextColor)
+            .backgroundColor(AppTheme.BG)
+            .borderRadius(20)
+            .accessibilityText('重试加载活动广场')
+            .onClick(() => { this.loadSquare(true); })
+        }
+        .width('100%')
+        .padding({ left: 12, right: 8, top: 6, bottom: 6 })
+        .backgroundColor(AppTheme.CARD_BG)
+        .borderRadius(14)
+        .alignItems(VerticalAlign.Center)
       }
 
       if (this.squareLoading && this.squareActivities.length === 0) {
@@ -1610,31 +1821,36 @@ export struct ErkePage {
         .padding(32)
         .backgroundColor(AppTheme.CARD_BG)
         .borderRadius(AppTheme.CARD_RADIUS)
-      } else if (this.squareVisible().length === 0) {
-        Column({ space: 8 }) {
-          SymbolGlyph($r('sys.symbol.list_square'))
-            .fontSize(32)
-            .fontColor([AppTheme.TEXT_TERTIARY])
-          Text('当前条件下没有活动')
-            .fontSize(AppTheme.FONT_CAPTION)
-            .fontColor(AppTheme.TEXT_SECONDARY)
-          Text('可切换校区、状态或调整搜索关键词')
-            .fontSize(AppTheme.FONT_TINY)
-            .fontColor(AppTheme.TEXT_TERTIARY)
-            .textAlign(TextAlign.Center)
-        }
-        .width('100%')
-        .padding(32)
-        .backgroundColor(AppTheme.CARD_BG)
-        .borderRadius(AppTheme.CARD_RADIUS)
       } else {
-        ForEach(this.squareVisible(), (activity: ErkeActivity) => {
-          this.activityCard(activity)
-        }, (activity: ErkeActivity) =>
-          `${activity.id}-${activity.activityStatus}-${activity.enrolled}-${activity.applyStatus}`)
+        if (this.squareVisible().length === 0) {
+          Column({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.list_square'))
+              .fontSize(32)
+              .fontColor([AppTheme.TEXT_TERTIARY])
+            Text('当前条件下没有活动')
+              .fontSize(AppTheme.FONT_CAPTION)
+              .fontColor(AppTheme.TEXT_SECONDARY)
+            Text('可切换校区、状态或调整搜索关键词')
+              .fontSize(AppTheme.FONT_TINY)
+              .fontColor(AppTheme.TEXT_TERTIARY)
+              .textAlign(TextAlign.Center)
+          }
+          .width('100%')
+          .padding(32)
+          .backgroundColor(AppTheme.CARD_BG)
+          .borderRadius(AppTheme.CARD_RADIUS)
+        } else {
+          ForEach(this.squareVisible(), (activity: ErkeActivity) => {
+            this.activityCard(activity)
+          }, (activity: ErkeActivity) => this.squareItemKey(activity))
+        }
 
         if (this.squareHasMore) {
-          this.loadMoreButton(this.squareAppending, () => { this.loadMoreSquare(); })
+          ErkeLoadMoreButton({
+            loading: this.squareAppending,
+            brandTextColor: this.brandTextColor,
+            onTap: () => { this.loadMoreSquare(); }
+          })
         }
       }
     }

@@ -1388,6 +1388,83 @@ const tests = [
     }
   }],
 
+  ['二课广场交互：筛选胶囊 @Prop、列表 key、条件变更清空与复用加载更多', () => {
+    const pageSource = fs.readFileSync(
+      path.join(MAIN_ETS, 'pages/erke/ErkePage.ets'), 'utf8');
+    assert.ok(pageSource.includes('struct ErkeSquareFilterPill'));
+    assert.ok(pageSource.includes('@Prop label: string'));
+    assert.ok(pageSource.includes('@Prop optionLabels: string[]'));
+    assert.equal(pageSource.includes('filterPill('), false);
+    assert.equal(pageSource.includes('campusMenu('), false);
+    assert.equal(pageSource.includes('statusMenu('), false);
+    assert.equal(pageSource.includes('sortMenu('), false);
+    assert.equal(pageSource.includes('loadMoreButton('), false);
+    assert.ok(pageSource.includes('applyErkeActivityQuery(this.squareActivities, this.currentSquareQuery(), this.nowMs)'));
+    assert.ok(pageSource.includes('private squareQueryKey: string = \'\';'));
+
+    const myStart = pageSource.indexOf('mySection() {');
+    const myEnd = pageSource.indexOf('squareSection() {', myStart);
+    assert.ok(myStart >= 0 && myEnd > myStart);
+    const mySection = pageSource.slice(myStart, myEnd);
+    assert.ok(mySection.includes('ErkeLoadMoreButton({'));
+    assert.ok(mySection.includes('loading: this.myAppending'));
+    assert.ok(mySection.includes('this.loadMoreMy()'));
+
+    const squareStart = pageSource.indexOf('squareSection() {');
+    const squareEnd = pageSource.indexOf('private detailTitle(', squareStart);
+    assert.ok(squareStart >= 0 && squareEnd > squareStart);
+    const square = pageSource.slice(squareStart, squareEnd);
+    assert.ok(square.includes('label: this.campusPillLabel()'));
+    assert.ok(square.includes('label: this.statusPillLabel()'));
+    assert.ok(square.includes('label: this.sortPillLabel()'));
+    assert.ok(square.includes('this.squareItemKey(activity)'));
+    assert.ok(square.includes('Text(this.squareError)'));
+    assert.match(square,
+      /if \(this\.squareVisible\(\)\.length === 0\)[\s\S]*?\} else \{[\s\S]*?ForEach\(this\.squareVisible\(\)[\s\S]*?\}\s*if \(this\.squareHasMore\) \{\s*ErkeLoadMoreButton/);
+
+    const keyStart = pageSource.indexOf('private squareQuerySignature()');
+    const keyEnd = pageSource.indexOf('private filteredPeriodRecords()', keyStart);
+    assert.ok(keyStart >= 0 && keyEnd > keyStart);
+    const keySource = pageSource.slice(keyStart, keyEnd);
+    assert.ok(keySource.includes('appliedSquareKeyword'));
+    assert.ok(keySource.includes('squareStatus'));
+    assert.ok(keySource.includes('squareSort'));
+    assert.ok(keySource.includes('squareCampusId'));
+    assert.ok(keySource.includes('squareItemKey'));
+    assert.ok(keySource.includes('activity.startTimeMs'));
+    assert.ok(keySource.includes('activity.applyStatus'));
+    assert.ok(keySource.includes('this.visualState(activity)'));
+
+    const loadStart = pageSource.indexOf('private async loadSquare(');
+    const loadEnd = pageSource.indexOf('private loadMoreSquare(', loadStart);
+    assert.ok(loadStart >= 0 && loadEnd > loadStart);
+    const load = pageSource.slice(loadStart, loadEnd);
+    assert.ok(load.includes('++this.squareRequestId'));
+    assert.ok(load.includes('requestId !== this.squareRequestId'));
+    assert.ok(load.includes('const queryChanged: boolean = reset && this.squareQueryKey !== queryKey;'));
+    const resetStart = load.indexOf('if (reset) {');
+    const firstAwait = load.indexOf('await ErkeService.loadSquareFirstScreen');
+    assert.ok(resetStart >= 0 && firstAwait > resetStart);
+    const resetBlock = load.slice(resetStart, firstAwait);
+    const resetChange = resetBlock.indexOf('if (queryChanged) {');
+    assert.ok(resetChange >= 0);
+    assert.equal(resetBlock.slice(0, resetChange).includes('this.squareActivities = [];'), false);
+    const resetChangedBlock = resetBlock.slice(resetChange);
+    assert.ok(resetChangedBlock.includes('this.squareActivities = [];'));
+    assert.ok(resetChangedBlock.includes('this.squarePage = 1;'));
+    assert.ok(resetChangedBlock.includes('this.squareHasMore = false;'));
+    const catchStart = load.indexOf('} catch (error) {');
+    const catchEnd = load.indexOf('} finally {', catchStart);
+    const catchSource = load.slice(catchStart, catchEnd);
+    const catchChange = catchSource.indexOf('if (queryChanged) {');
+    assert.ok(catchChange >= 0);
+    assert.equal(catchSource.slice(0, catchChange).includes('this.squareActivities = [];'), false);
+    const catchChangedBlock = catchSource.slice(catchChange);
+    assert.ok(catchChangedBlock.includes('this.squareActivities = [];'));
+    assert.ok(catchChangedBlock.includes('this.squarePage = 1;'));
+    assert.ok(catchChangedBlock.includes('this.squareHasMore = false;'));
+  }],
+
   ['二课报名门禁：未核实请求体不发写请求并保留禁用提示', async () => {
     const appStorage = installStorage();
     try {
@@ -1790,13 +1867,18 @@ const tests = [
       path.join(MAIN_ETS, 'pages/erke/ErkePage.ets'), 'utf8');
     const start = pageSource.indexOf('modulesCard() {');
     assert.ok(start >= 0, '缺少 modulesCard');
-    const rowStart = pageSource.indexOf(
-      'moduleRow(module: ErkeModuleProgress, last: boolean) {', start);
-    assert.ok(rowStart > start, '缺少 moduleRow');
-    const rowEnd = pageSource.indexOf('periodCard() {', rowStart);
-    assert.ok(rowEnd > rowStart, '缺少 periodCard');
-    const card = pageSource.slice(start, rowStart);
-    const row = pageSource.slice(rowStart, rowEnd);
+    const cellStart = pageSource.indexOf(
+      'moduleCell(module: ErkeModuleProgress) {', start);
+    assert.ok(cellStart > start, '缺少 moduleCell');
+    const cellEnd = pageSource.indexOf('periodCard() {', cellStart);
+    assert.ok(cellEnd > cellStart, '缺少 periodCard');
+    const card = pageSource.slice(start, cellStart);
+    const cell = pageSource.slice(cellStart, cellEnd);
+    const keyStart = pageSource.indexOf('private moduleKey(');
+    assert.ok(keyStart >= 0, '缺少 moduleKey');
+    const keyEnd = pageSource.indexOf('private moduleRowKey(', keyStart);
+    assert.ok(keyEnd > keyStart, '缺少 moduleRowKey');
+    const moduleKey = pageSource.slice(keyStart, keyEnd);
 
     // 卡片保持单层玻璃材质、主题圆角与紧凑内边距。
     assert.ok(card.includes('.padding({ left: 12, right: 12, top: 10, bottom: 10 })'));
@@ -1807,30 +1889,97 @@ const tests = [
     assert.ok(card.includes('.borderRadius(AppTheme.CARD_RADIUS)'));
     assert.ok(card.includes('.fontSize(AppTheme.FONT_BODY)'));
 
-    // 标题与列头合并到同一行，保留列语义与点击提示。
+    // 标题与列头合并到同一行，保留点击提示与当前学期语义。
     assert.equal((card.match(/Text\('模块进度'\)/g) || []).length, 1);
-    assert.ok(card.includes("Text('累计')"));
-    assert.ok(card.includes("Text('本学期（已获 / 最低）')"));
+    assert.ok(card.includes("Text('累计 / 本学期')"));
     assert.ok(card.includes("'点击模块查看明细'"));
     assert.ok(card.includes("'再次点击取消筛选'"));
     assert.ok(card.includes('this.selectedModuleId > 0'));
     assert.ok(card.includes('.alignItems(VerticalAlign.Bottom)'));
 
-    // 模块行保持 40vp 最小高度、三列数据与点击切换筛选。
-    assert.ok(row.includes('.constraintSize({ minHeight: 40 })'));
-    assert.equal(row.includes('minHeight: 44'), false);
-    assert.ok(row.includes('.padding({ left: 4, right: 4, top: 3, bottom: 3 })'));
-    assert.ok(row.includes('Text(formatErkePeriods(module.earnedPeriods))'));
-    assert.ok(row.includes('Text(erkeTermSummary(module))'));
-    assert.match(row,
-      /Text\(module\.name\.length > 0 \? module\.name : `模块 \$\{module\.id\}`\)\s+\.fontSize\(AppTheme\.FONT_BODY\)/);
-    assert.match(row,
-      /Text\(erkeTermSummary\(module\)\)[\s\S]*?\.maxLines\(2\)[\s\S]*?\.layoutWeight\(1\.25\)/);
-    assert.ok(row.includes('.width(36)'));
-    assert.ok(row.includes('.layoutWeight(1.05)'));
-    assert.ok(row.includes('.onClick(() => this.toggleModule(module))'));
-    assert.ok(row.includes('ThemeColor.alpha(this.brandColor, 0.08)'));
-    assert.ok(row.includes('.borderRadius(10)'));
+    // 模块按三列动态成行（通常 6 项为双行三列），不足三项补等宽占位。
+    assert.match(pageSource,
+      /private moduleRows\(\): ErkeModuleProgress\[\]\[\] \{\s*return buildErkeModuleRows\(this\.modules\);/);
+    assert.ok(card.includes('ForEach(this.moduleRows(), (row: ErkeModuleProgress[]) => {'));
+    assert.ok(card.includes('Row({ space: 8 })'));
+    assert.ok(card.includes('ForEach(row, (module: ErkeModuleProgress) => {'));
+    assert.ok(card.includes('this.moduleCell(module)'));
+    assert.ok(card.includes('row.length < 3'));
+    assert.ok(card.includes('row.length < 2'));
+    assert.equal((card.match(/Blank\(\)\.layoutWeight\(1\)/g) || []).length, 2);
+    assert.ok(card.includes('.alignItems(VerticalAlign.Top)'));
+
+    // 展示名对所有模块去除末尾“活动”，进度卡与选中学时标题共用且不改原始数据。
+    assert.match(pageSource,
+      /private moduleDisplayName\(module: ErkeModuleProgress\): string \{\s*const name: string = erkeModuleDisplayName\(module\.name\);/);
+    assert.ok(pageSource.includes('erkeModuleDisplayName(module.name)'));
+    assert.ok(pageSource.includes("return found === undefined ? '全部模块' : this.moduleDisplayName(found);"));
+    assert.equal(pageSource.includes('双创实训活动'), false);
+
+    // 刷新后进度同步：key 覆盖累计/最低/规则与回退 ratio 进度。
+    assert.ok(moduleKey.includes('module.earnedPeriods'));
+    assert.ok(moduleKey.includes('module.minPeriods'));
+    assert.ok(moduleKey.includes('module.ratio'));
+    assert.ok(moduleKey.includes('erkeTermSummary(module)'));
+    assert.ok(moduleKey.includes('resolveErkeModuleProgressPercent(module)'));
+    assert.match(pageSource,
+      /private moduleRowKey\(row: ErkeModuleProgress\[\]\): string \{\s*return row\.map\(\(module: ErkeModuleProgress\) => this\.moduleKey\(module\)\)\.join\('\|'\);/);
+
+    // 单元格保持 40vp 以上触达、小屏多行截断、三列等宽与选中态。
+    assert.ok(cell.includes('.layoutWeight(1)'));
+    assert.ok(cell.includes('.constraintSize({ minHeight: 64 })'));
+    assert.equal(cell.includes('minHeight: 44'), false);
+    assert.ok(cell.includes('.padding({ left: 4, right: 4, top: 6, bottom: 6 })'));
+    assert.ok(cell.includes('.alignItems(HorizontalAlign.Center)'));
+    assert.match(cell,
+      /Text\(this\.moduleDisplayName\(module\)\)\s+\.fontSize\(AppTheme\.FONT_CAPTION\)/);
+    assert.match(cell, /Progress\(\{[\s\S]*?value: resolveErkeModuleProgressPercent\(module\)[\s\S]*?total: 100[\s\S]*?type: ProgressType\.Linear/);
+    assert.ok(cell.includes(".width('100%')"));
+    assert.ok(cell.includes('.height(6)'));
+    assert.ok(cell.includes('.color(this.brandTextColor)'));
+    assert.ok(cell.includes('.backgroundColor(ThemeColor.alpha(this.brandColor, 0.12))'));
+    assert.ok(cell.includes('.style({ strokeWidth: 4 })'));
+    assert.ok(cell.includes('Text(erkeTermSummary(module))'));
+    assert.ok(cell.includes('formatErkePeriods(module.earnedPeriods)'));
+    assert.match(cell, /Text\(erkeTermSummary\(module\)\)[\s\S]*?\.maxLines\(2\)/);
+    assert.ok(cell.includes('.textAlign(TextAlign.Center)'));
+    assert.ok(cell.includes('.textOverflow({ overflow: TextOverflow.Ellipsis })'));
+    assert.ok(cell.includes('this.selectedModuleId === module.id'));
+    assert.ok(cell.includes('.onClick(() => this.toggleModule(module))'));
+    assert.ok(cell.includes('ThemeColor.alpha(this.brandColor, 0.08)'));
+    assert.ok(cell.includes('.borderRadius(10)'));
+  }],
+
+  ['二课学时明细标题：紧凑筛选标签、40vp 触达与清除筛选', () => {
+    const pageSource = fs.readFileSync(
+      path.join(MAIN_ETS, 'pages/erke/ErkePage.ets'), 'utf8');
+    const start = pageSource.indexOf('periodCard() {');
+    const end = pageSource.indexOf('if (this.sortedPeriodRecords()', start);
+    assert.ok(start >= 0 && end > start, '缺少 periodCard 标题行');
+    const header = pageSource.slice(start, end);
+
+    assert.ok(header.includes("Text('学时明细')"));
+    assert.ok(header.includes('Blank()'));
+    assert.ok(header.includes("Text('全部模块')"));
+    assert.ok(header.includes('AppTheme.TEXT_TERTIARY'));
+    assert.ok(header.includes('Text(this.selectedModuleName())'));
+    assert.ok(header.includes('.fontSize(AppTheme.FONT_CAPTION)'));
+    assert.ok(header.includes('.flexShrink(1)'));
+    assert.ok(header.includes('.maxLines(1)'));
+    assert.ok(header.includes('.textOverflow({ overflow: TextOverflow.Ellipsis })'));
+    assert.ok(header.includes("SymbolGlyph($r('sys.symbol.xmark'))"));
+    assert.ok(header.includes('.height(28)'));
+    assert.ok(header.includes('.height(40)'));
+    assert.ok(header.includes('.constraintSize({ minHeight: 40 })'));
+    assert.ok(header.includes(".constraintSize({ maxWidth: '62%' })"));
+    assert.ok(header.includes('.backgroundColor(ThemeColor.alpha(this.brandColor, 0.12))'));
+    assert.ok(header.includes('.borderRadius(14)'));
+    assert.ok(header.includes('.alignItems(VerticalAlign.Center)'));
+    assert.equal(header.includes('.lineHeight('), false);
+    assert.equal(header.includes("Text('全部')"), false);
+    assert.ok(header.includes(".accessibilityText('显示全部模块学时')"));
+    assert.ok(header.includes('this.selectedModuleId = 0;'));
+    assert.ok(header.includes('this.ensurePeriodActivityTimes();'));
   }],
 
   ['二课页面与安全：接口导出、退出清理、确认报名与凭据不落盘', async () => {
